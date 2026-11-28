@@ -672,6 +672,9 @@ class Application:
                                       self.checkpoint_model.get(), self.anima_model.get(),
                                       registrations, self.qwen_model.get())
         self._image_choices = {item.label: item for item in choices}
+        adjustment = getattr(self, "adjust_window", None)
+        if adjustment is not None and adjustment.winfo_exists() and not adjustment.busy:
+            adjustment.set_models(choices, registrations)
         comparison = getattr(self, "comparison_window", None)
         if comparison is not None and comparison.winfo_exists() and not comparison.busy:
             comparison.set_choices(choices)
@@ -1975,9 +1978,7 @@ class Application:
         if self.stop_event.is_set():
             draft.close()
             return
-        installed = core.installed_model_choices(self.generation_inventory, getattr(self, "_registered_models", ()))
-        models = tuple(dict.fromkeys((*installed["sdxl"], *installed["anima"], *installed["qwen"],
-                                      self.checkpoint_model.get(), self.anima_model.get(), self.qwen_model.get())))
+        models = tuple(self._image_choices.values())
         self.adjust_draft = draft
         try:
             self.adjust_window = ImageAdjustWindow(
@@ -1998,12 +1999,13 @@ class Application:
         if self.working or self.character_analysis_running or self.single_draft is not None:
             return
         draft = self.adjust_draft
-        if draft is None or operation not in ("generate", "translate", "apply", "regenerate", "camera"):
+        if draft is None or operation not in ("generate", "translate", "apply", "regenerate", "camera", "model"):
             return
-        if operation in ("regenerate", "camera") and hasattr(self, "image_reasoning"):
+        if operation in ("regenerate", "camera", "model") and hasattr(self, "image_reasoning"):
             draft.controller.config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
         self._adjust_operation = operation
-        self._set_busy("画像調整: 生成中" if operation == "generate" else "画像調整: プロンプト編集中")
+        self._set_busy({"generate": "画像調整: 生成中", "model": "画像調整: モデル変更中"}.get(
+            operation, "画像調整: プロンプト編集中"))
         usage = {"action": "adjust_" + operation, "mode": "image",
                  "workflow": draft.workflow_id, "group_id": draft.group_id}
         if operation == "generate":
@@ -2016,6 +2018,8 @@ class Application:
                     draft.translate(cache)
                 elif operation == "camera":
                     draft.revise_camera(**kwargs)
+                elif operation == "model":
+                    draft.switch_model(**kwargs)
                 else:
                     draft.revise(operation, cache, **kwargs)
                 return operation
@@ -2034,7 +2038,7 @@ class Application:
     def _on_adjust_changed(self, operation):
         if self.adjust_window is not None:
             self.adjust_window.show_prompt_change(operation)
-            self.status.set("プロンプトを更新しました")
+            self.status.set("モデルを変更しました" if operation == "model" else "プロンプトを更新しました")
 
     def _close_adjust(self):
         if self.working and self._adjust_operation is not None:
@@ -3182,6 +3186,7 @@ class Application:
         self._adjust_operation = None
         if getattr(self, "adjust_window", None) is not None:
             self.adjust_window.set_busy(False)
+            self.adjust_window.set_models(tuple(self._image_choices.values()), getattr(self, "_registered_models", ()))
         if hasattr(self, "project_workspace"):
             self.project_workspace.set_enabled(True)
             if self._project_visible:

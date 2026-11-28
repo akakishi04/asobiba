@@ -14,11 +14,8 @@ from . import image_prompts, camera_spec
 from .camera_ui import choose_camera
 from .prompt_viewer import show_image_prompt_formats
 from .prompt_inference import IMAGE_REASONING_LABELS
-from .model_profiles import ANIMA_ID, ANIMA_BASE, QWEN_ID, anima_model_name
-from .model_registry import parse_image_key, model_display, recommended
-from .workflow_registry import sdxl_checkpoint_kind
+from .image_adjust import adjustment_model_choices, model_selection_filename
 
-DEFAULT_MODEL = "ワークフロー既定"
 FIELD_LABELS = {"width": "幅", "height": "高さ", "steps": "Steps", "cfg": "CFG",
                 "denoise": "Denoise", "control_strength": "ポーズ強度", "seed": "Seed"}
 
@@ -102,6 +99,12 @@ class ImageAdjustWindow(tk.Toplevel):
         self.workflow_title.pack(side="left", fill="x", expand=True)
         self.camera_button = ttk.Button(self.workflow_header, text="画角…", command=self._edit_camera,
                                         style="Compact.TButton")
+        # The same concrete model list as the main image picker. Keep it
+        # visible when changing prompts, not behind a separate family selector.
+        self.model_choices = {}
+        self.model_box = ttk.Combobox(controls, textvariable=self.checkpoint, state="readonly", width=24)
+        self.model_box.pack(fill="x", pady=(0, 6))
+        self.model_box.bind("<<ComboboxSelected>>", self._switch_model)
         tabs = ttk.Notebook(controls)
         tabs.pack(fill="both", expand=True)
         prompt, settings, sources = (ttk.Frame(tabs, padding=8) for _ in range(3))
@@ -165,38 +168,6 @@ class ImageAdjustWindow(tk.Toplevel):
         parent = self.settings_frame
         parent.columnconfigure(1, weight=1)
         row = 0
-        self.model_box = None
-        self.workflow_box = None
-        choices = self.draft.t2i_choices()
-        if len(choices) > 1:
-            self.workflow_names = {WORKFLOW_NAMES.get(key, key): key for key in choices}
-            self.workflow_selection = tk.StringVar(master=self,
-                value=WORKFLOW_NAMES.get(self.draft.workflow_id, self.draft.workflow_id))
-            ttk.Label(parent, text="生成方式").grid(row=row, column=0, sticky="w", pady=4, padx=(0, 8))
-            self.workflow_box = ttk.Combobox(parent, textvariable=self.workflow_selection,
-                                              values=tuple(self.workflow_names), state="readonly")
-            self.workflow_box.grid(row=row, column=1, sticky="ew", pady=4)
-            self.workflow_box.bind("<<ComboboxSelected>>", self._switch_workflow)
-            row += 1
-        if self.draft.checkpoint_selectable:
-            current = self.draft.parameters.get("checkpoint_model", DEFAULT_MODEL)
-            if self.draft.workflow_id == ANIMA_ID:
-                names = tuple(dict.fromkeys((DEFAULT_MODEL, current, *(
-                    p for p in self.models if anima_model_name(p)))))
-            elif self.draft.workflow_id == QWEN_ID:
-                names = tuple(dict.fromkeys((DEFAULT_MODEL, current, *(
-                    p for p in self.models if (parse_image_key(p) or (None,))[0] == "qwen"))))
-            else:
-                names = tuple(dict.fromkeys((DEFAULT_MODEL, current, *(
-                    p for p in self.models if sdxl_checkpoint_kind(p) is not None
-                    and (self.draft.workflow_id == "wai_t2i_basic" or sdxl_checkpoint_kind(p) != "turbo")))))
-            self.model_keys = {model_display(name): name for name in names}
-            self.checkpoint.set(model_display(current))
-            ttk.Label(parent, text="モデル").grid(row=row, column=0, sticky="w", pady=4, padx=(0, 8))
-            self.model_box = ttk.Combobox(parent, textvariable=self.checkpoint, values=tuple(self.model_keys), state="readonly")
-            self.model_box.grid(row=row, column=1, sticky="ew", pady=4)
-            self.model_box.bind("<<ComboboxSelected>>", self._model_changed)
-            row += 1
         for key in self.draft.numeric_fields:
             variable = tk.StringVar(master=self, value=str(self.draft.parameters[key]))
             self.numeric[key] = variable
@@ -207,47 +178,44 @@ class ImageAdjustWindow(tk.Toplevel):
             row += 1
         if "width" not in self.numeric:
             ttk.Label(parent, text="解像度: 参照画像に準拠").grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
-        self._model_changed()
+        self._sync_model_picker()
 
-    def _switch_workflow(self, _event=None):
+    def set_models(self, models, registrations=()):
+        self.models = tuple(models)
+        self.registrations = tuple(registrations)
+        if not self.busy:
+            self._sync_model_picker()
+
+    def _sync_model_picker(self):
+        choices, current = adjustment_model_choices(self.draft, self.models)
+        self.model_choices = {item.label: item for item in choices}
+        self.model_box.configure(values=tuple(self.model_choices),
+                                 state="disabled" if self.busy or len(choices) < 2 else "readonly")
+        self.checkpoint.set(current.label)
+
+    def _switch_model(self, _event=None):
+        if self.busy:
+            return
+        choice = self.model_choices.get(self.checkpoint.get())
         try:
-            if self.busy:
+            if choice is None:
                 return
-            target = self.workflow_names.get(self.workflow_selection.get())
+            current = (self.draft.workflow_id,
+                       model_selection_filename(self.draft.workflow_id, self.draft.parameters))
+            if (choice.workflow_id, choice.filename) == current:
+                return
+            # Read the old form against the old graph; the selected new model
+            # must never be injected into the source graph during validation.
             self._read()
-            if target == self.draft.workflow_id:
-                return
-            if not messagebox.askyesno("生成方式の切り替え",
-                    "保存済みプロンプトを使用します。幅・高さ・Seedを保持し、Steps・CFG・モデルは切り替え先の既定値に戻します。続けますか？",
-                    parent=self):
-                return
-            checkpoint = next((p for p in self.models if anima_model_name(p)), ANIMA_BASE) if target == ANIMA_ID else None
-            self.draft.switch_t2i(target, checkpoint=checkpoint)
-            self._display_language = "英語"
-            self.reload(rebuild=True)
-        except (OrchestratorError, ValueError) as exc:
+            self._sync_model_picker()
+            self.on_action("model", choice=choice, registrations=self.registrations)
+        except (OrchestratorError, OSError, ValueError) as exc:
             messagebox.showwarning("画像調整", str(exc), parent=self)
         finally:
-            if self.workflow_box is not None:
-                self.workflow_selection.set(WORKFLOW_NAMES.get(self.draft.workflow_id, self.draft.workflow_id))
-
-    def _model_changed(self, _event=None):
-        if _event is not None:
-            defaults = recommended(self.registrations, self._checkpoint(), {})
-            for key in ("steps", "cfg"):
-                if key in defaults and key in self.numeric:
-                    self.numeric[key].set(str(defaults[key]))
-        fixed = self.draft.fixed_sampler(self._checkpoint() or "")
-        for key, value in (("steps", "4"), ("cfg", "1")):
-            if fixed and key in self.numeric:
-                self.numeric[key].set(value)
-        self.set_busy(self.busy, own_task=self.own_task)
-
-    def _checkpoint(self):
-        if self.model_box is None:
-            return None
-        key = self.model_keys.get(self.checkpoint.get())
-        return key if key != DEFAULT_MODEL else None
+            # The worker publishes only on success. Show the committed model
+            # after cancel/failure as well as while conversion is in progress.
+            if not self.busy:
+                self._sync_model_picker()
 
     def _values(self):
         return {key: widget.get("1.0", "end-1c") for key, widget in self.editors.items()}
@@ -260,7 +228,8 @@ class ImageAdjustWindow(tk.Toplevel):
             values = self.draft.english()
         mixed_before = image_prompts.is_mixed(self.draft.parameters)
         camera_before = bool(self.draft.parameters.get(camera_spec.KEY))
-        self.draft.apply_edits(values, {k: v.get() for k, v in self.numeric.items()}, self._checkpoint())
+        self.draft.apply_edits(values, {k: v.get() for k, v in self.numeric.items()},
+                               self.draft.parameters.get("checkpoint_model"))
         if mixed_before and not image_prompts.is_mixed(self.draft.parameters):
             self._update_prompt_labels()
             messagebox.showinfo("画像調整", "タグの直接編集により自然文を失効させました。修正指示で両形式を再構成できます。", parent=self)
@@ -283,8 +252,7 @@ class ImageAdjustWindow(tk.Toplevel):
             widget.edit_reset()
         for key, variable in self.numeric.items():
             variable.set(str(self.draft.parameters[key]))
-        if self.model_box is not None:
-            self.checkpoint.set(model_display(self.draft.parameters.get("checkpoint_model", DEFAULT_MODEL)))
+        self._sync_model_picker()
         self.baseline = self._values()
         self._update_prompt_labels()
         roles = (("実際の参照画像", "image"), ("マスク", "mask_image"), ("ポーズ", "pose_image"),
@@ -326,13 +294,10 @@ class ImageAdjustWindow(tk.Toplevel):
         self.apply_button.configure(state="normal" if not busy and self._display_language == "日本語" else "disabled")
         self._sync_camera_button()
         self.cancel_button.configure(state="normal" if busy and own_task else "disabled")
-        fixed = self.draft.fixed_sampler(self._checkpoint() or "")
+        fixed = self.draft.fixed_sampler()
         for key, widget in self.numeric_widgets.items():
             widget.configure(state="disabled" if busy else "readonly" if fixed and key in ("steps", "cfg") else "normal")
-        if self.model_box is not None:
-            self.model_box.configure(state="disabled" if busy else "readonly")
-        if self.workflow_box is not None:
-            self.workflow_box.configure(state="disabled" if busy else "readonly")
+        self.model_box.configure(state="disabled" if busy or len(self.model_choices) < 2 else "readonly")
         self.i2i_button.configure(state="normal" if not busy and self.draft.can_use_base_as_input() else "disabled")
         self._result_controls()
 
@@ -455,11 +420,11 @@ class ImageAdjustWindow(tk.Toplevel):
             self.instruction.configure(state="normal")
             self.instruction.delete("1.0", "end")
             self._display_language = "英語"
-        if operation == "camera":
+        if operation in ("camera", "model"):
             self._display_language = "英語"
         if operation == "translate" and all(v is not None for v in self.draft.japanese(self.cache).values()):
             self._display_language = "日本語"
-        self.reload()
+        self.reload(rebuild=operation == "model")
 
     def show_completed(self):
         self.result_position = len(self.draft.results) - 1
