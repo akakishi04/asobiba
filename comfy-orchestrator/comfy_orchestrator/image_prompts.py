@@ -327,3 +327,132 @@ def revise_bundle(draft, instruction, *, camera_update=None):
         draft.controller.note, draft.controller.cancel_event, direct_answer=True))
     check_cancel(draft.controller.cancel_event)
     return result
+
+
+ADJUSTMENT_POLICY = (
+    "\nLATEST REVISION IS AUTHORITATIVE: The current prompts describe the scene before the requested change. "
+    "Do not treat the old wording, previous composition, character sheet or earlier request as immutable. "
+    "Implement EVERY explicitly requested addition, replacement, removal and spatial relationship in both "
+    "standalone representations. Preserve unrelated visible attributes and negative conditions. "
+    "For a replacement, delete the superseded attributes, incompatible synonyms and constraints "
+    "throughout both positive AND negative prompts; do not just append a competing tag. "
+    "For removal, remove positive mentions and use a concise negative concept only when appropriate. "
+    "For pose, framing, position, clothing and lighting changes, describe the desired visible result "
+    "concretely, including relevant body orientation, garment part, color, shape, or spatial relationship. "
+    "Do not translate a request into vague quality adjectives or an instruction to an editor. "
+    "Prioritize requested visual changes near the beginning of the subject/scene description, ahead of "
+    "unrelated decorative details. Preserve meaningful tag weights, but do not invent arbitrary "
+    "weight syntax, exact camera coordinates, unseen features or technical generation settings. "
+    "Write complete usable English positives and negatives for both formats, not patches, explanations "
+    "or a description of what changed. Check both formats for contradictions before returning."
+)
+
+
+def rewrite_adjustment(draft, instruction):
+    """Reconstruct both prompt representations from the latest requested change.
+
+    The dedicated camera editor and other callers retain the exact-patch route.
+    The current prompts, not the old free-text request, are the baseline.
+    """
+    if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 2000:
+        raise OrchestratorError("修正指示を1～2000文字で入力してください")
+    instruction = instruction.strip()
+    clean, saved = split_saved(draft.parameters, draft.workflow_id)
+    clean, camera = camera_spec.split(clean, {draft.workflow_id})
+    bundle = saved or make_bundle(draft.workflow_id, clean, None)
+    fmt = bundle["active_format"]
+    prompts = bundle["prompts"]
+    if len(bundle["instructions"]) >= 100:
+        raise OrchestratorError("修正履歴が上限です。生成結果から新しい調整を開いてください")
+    properties = {key: pair_schema() for key in FORMATS}
+    if camera:
+        properties["release_camera_fields"] = {
+            "type": "array", "items": {"type": "string", "enum": list(camera)},
+            "maxItems": len(camera), "uniqueItems": True}
+    schema = {"type": "object", "properties": properties,
+              "required": list(properties), "additionalProperties": False}
+    system = (
+        "You are a still-image prompt editor. Reconstruct both complete English prompt pairs "
+        "from the current scene, applying the latest Japanese revision. "
+        "tags = concise comma-separated visual tags; natural = coherent descriptive English sentences. "
+        "Both must independently express the same revised visual intent."
+        + CLOTHING_FIDELITY_POLICY
+    )
+    if draft.workflow_id == ANIMA_ID:
+        system += anima_policy()
+    system += ADJUSTMENT_POLICY
+    if camera:
+        system += (
+            "\nThe supplied structured camera fields describe the current explicit camera constraints. "
+            "Retain fields not explicitly contradicted by the latest instruction. "
+            "If the latest instruction explicitly changes a field, list that field in release_camera_fields "
+            "and express the newly requested view in both pairs. Do not release unrelated fields. "
+            "The host retains remaining camera fields and removes exact obsolete host clauses. "
+            "Return an empty array if no field conflicts."
+        )
+    payload = json.dumps({"current_prompts": prompts, "active_format": fmt,
+                          "current_camera": camera,
+                          "latest_instruction": instruction}, ensure_ascii=False)
+
+    def validate(reply):
+        if set(reply) != set(schema["required"]):
+            raise OrchestratorError("画像調整の応答形式が不正です")
+        changed = {key: pair(reply[key]) for key in FORMATS}
+        kept_camera = dict(camera)
+        if camera:
+            release = reply["release_camera_fields"]
+            if (not isinstance(release, list) or any(not isinstance(k, str) or k not in camera for k in release)
+                    or len(release) != len(set(release))):
+                raise OrchestratorError("解除する画角設定が不正です")
+            kept_camera = {key: value for key, value in camera.items() if key not in release}
+            changed = {key: camera_spec.remove_superseded(value, camera, kept_camera, key, remove_unset=True)
+                       for key, value in changed.items()}
+            changed = {key: camera_spec.apply_pair(value, kept_camera, key)
+                       for key, value in changed.items()}
+        # An added alternate representation alone is not a successful edit.
+        # Reject a stale existing representation instead of mixing old and new.
+        if kept_camera == camera and any(
+                all(changed[key][field].strip() == old[field].strip() for field in FIELDS)
+                for key, old in prompts.items()):
+            raise OrchestratorError("既存プロンプトの一部が未変更です。修正指示を両形式に反映してください")
+        updated = {**clean, **changed[fmt]}
+        if kept_camera:
+            updated[camera_spec.KEY] = kept_camera
+        return bind_bundle(draft.workflow_id, updated, changed[other_format(fmt)],
+                           [*bundle["instructions"], instruction])
+
+    result = draft._session(lambda client, instance: request_validated(
+        client, instance, system, payload, schema, "image_adjust_rewrite", validate,
+        draft.controller.note, draft.controller.cancel_event, direct_answer=True))
+    check_cancel(draft.controller.cancel_event)
+    return result
+
+
+def complete_formats(draft):
+    """Convert only the missing representation; never reinterpret the old request."""
+    clean, saved = split_saved(draft.parameters, draft.workflow_id)
+    bundle = saved or make_bundle(draft.workflow_id, clean, None)
+    fmt = bundle["active_format"]
+    target = other_format(fmt)
+    if target in bundle["prompts"]:
+        return bundle
+    source = bundle["prompts"][fmt]
+    camera = camera_spec.normalize(clean.get(camera_spec.KEY))
+    system = (
+        "Convert the supplied authoritative English image prompt pair to the other format. "
+        "tags uses concise comma-separated visual tags; natural uses descriptive English sentences. "
+        "Preserve all visible attributes, subject counts, relationships, camera, exclusions and emphasis. "
+        "Do not revise the scene, invent details or add model settings. Return only the converted pair."
+    )
+    payload = json.dumps({"source_format": fmt, "target_format": target, "source": source},
+                         ensure_ascii=False)
+
+    def validate(reply):
+        converted = camera_spec.apply_pair(pair(reply), camera, target)
+        return {**bundle, "prompts": {**bundle["prompts"], target: converted}}
+
+    result = draft._session(lambda client, instance: request_validated(
+        client, instance, system, payload, pair_schema(), "image_prompt_convert", validate,
+        draft.controller.note, draft.controller.cancel_event, direct_answer=True))
+    check_cancel(draft.controller.cancel_event)
+    return result

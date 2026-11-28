@@ -9,13 +9,15 @@ from tempfile import TemporaryDirectory
 
 from .input_snapshot import copy_frozen_asset
 from . import image_prompts, camera_spec
-from .model_profiles import ANIMA_ID, ANIMA_BASE, QWEN_ID
+from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID,
+                             ImageModelChoice, defaults_for)
+from .model_registry import model_display
 from .output_collection import IMAGE_EXTENSIONS
 from .parameters import PARAMS, OrchestratorError, check_param
 from .prompt_inference import check_cancel
 from .single_prompt import SinglePromptDraft
 from .workflow_registry import (
-    IMAGE_INPUTS, QWEN_IDS, QWEN_LIGHTNING_ID, SDXL_WORKFLOW_IDS,
+    IMAGE_INPUTS, QWEN_IDS, QWEN_LIGHTNING_ID, SDXL_WORKFLOW_IDS, DEFAULT_SDXL_CHECKPOINT,
     sdxl_checkpoint_kind, split_checkpoint_option, supplied_inputs, validate_plan,
 )
 
@@ -68,6 +70,40 @@ def _validated(workflows, workflow_id, parameters, assets):
             raise OrchestratorError(f"保存された生成設定がありません: {key}")
     return {**params, **model, **({image_prompts.KEY: bundle} if bundle is not None else {}),
             **({camera_spec.KEY: camera} if camera else {})}
+
+
+def model_selection_filename(workflow_id, parameters):
+    """Identify the actual historical model even if its graph used defaults."""
+    default = DEFAULT_SDXL_CHECKPOINT if workflow_id in SDXL_WORKFLOW_IDS else ANIMA_BASE if workflow_id == ANIMA_ID else None
+    return parameters.get("checkpoint_model") or default
+
+
+def adjustment_model_choices(draft, available):
+    """Reuse the main image picker, limiting non-T2I jobs to compatible SDXL."""
+    current = draft.workflow_id
+    current_name = model_selection_filename(current, draft.parameters)
+    t2i = set(draft.t2i_choices())
+    choices = {}
+    for item in available:
+        if not isinstance(item, ImageModelChoice):
+            continue
+        if t2i:
+            if item.workflow_id not in t2i:
+                continue
+            choice = item
+        else:
+            if (current not in SDXL_WORKFLOW_IDS or item.workflow_id != WAI_ID
+                    or sdxl_checkpoint_kind(item.filename) != "illustrious"):
+                continue
+            choice = ImageModelChoice(item.label, current, item.filename)
+        choices.setdefault((choice.workflow_id, choice.filename), choice)
+    key = (current, current_name)
+    if key not in choices:
+        label = ("保存済み · " + model_display(current_name) if current_name
+                 else "Qwen-Image 2512 · Lightning 4 Steps" if current == QWEN_FAST_ID
+                 else "Qwen-Image 2512" if current == QWEN_ID else "保存済みモデル")
+        choices[key] = ImageModelChoice(label, current, current_name)
+    return tuple(choices.values()), choices[key]
 
 
 class ImageAdjustDraft(SinglePromptDraft):
@@ -141,22 +177,36 @@ class ImageAdjustDraft(SinglePromptDraft):
         return tuple(key for key in workflows if supported_workflow(key, workflows)
                      and workflows[key]["kind"] == "t2i")
 
-    def switch_t2i(self, target, checkpoint=None):
-        """Explicitly reuse the saved prompt format; never reinterpret or reuse a sampler."""
+    def switch_t2i(self, target, checkpoint=None, *, registrations=(), complete_missing=False):
+        """Reuse approved text and convert only a missing target representation."""
         if self._closed or target not in self.t2i_choices():
             raise OrchestratorError("モデル方式の切り替えは対応するT2I同士に限ります")
-        if target == self.workflow_id:
+        if target == ANIMA_ID and checkpoint is None:
+            checkpoint = ANIMA_BASE
+        if (target == self.workflow_id and
+                model_selection_filename(target, {"checkpoint_model": checkpoint}) ==
+                model_selection_filename(self.workflow_id, self.parameters)):
             return
         workflows = self.controller.config["workflows"]
         clean, bundle = image_prompts.split_saved(self.parameters, self.workflow_id)
         target_format = image_prompts.prompt_format(target)
         bundle = bundle or image_prompts.make_bundle(self.workflow_id, clean, None)
-        if target_format not in bundle["prompts"]:
-            raise OrchestratorError("切り替え先のプロンプトが未取得です。修正指示の反映で両形式を生成してください")
-        params = {**workflows[target].get("defaults", {}), **bundle["prompts"][target_format]}
-        if target == ANIMA_ID:
-            params["checkpoint_model"] = checkpoint or ANIMA_BASE
-        elif target == QWEN_ID and checkpoint:
+        # Validate the adapter and geometry before doing any optional LLM work.
+        if checkpoint:
+            split_checkpoint_option({"checkpoint_model": checkpoint}, {target})
+        if target in QWEN_IDS | {ANIMA_ID} and any(clean[k] % 16 for k in ("width", "height")):
+            raise OrchestratorError("Anima・Qwenの幅と高さは16の倍数にしてください")
+        missing = target_format not in bundle["prompts"] or (
+            complete_missing and target == ANIMA_ID and set(bundle["prompts"]) != set(image_prompts.FORMATS))
+        if missing:
+            if not complete_missing:
+                raise OrchestratorError("切り替え先のプロンプトが未取得です")
+            bundle = image_prompts.complete_formats(self)
+        choice = ImageModelChoice("", target, checkpoint)
+        defaults = defaults_for(workflows, choice, turbo=sdxl_checkpoint_kind(checkpoint) == "turbo",
+                                registrations=registrations)
+        params = {**defaults, **bundle["prompts"][target_format]}
+        if checkpoint:
             params["checkpoint_model"] = checkpoint
         for key in ("width", "height", "seed"):
             if key in clean and key in workflows[target]["bindings"]:
@@ -167,11 +217,33 @@ class ImageAdjustDraft(SinglePromptDraft):
             target, params, bundle["prompts"].get(image_prompts.other_format(target_format)),
             bundle["instructions"])
         validated = _validated(workflows, target, params, self.assets)
+        check_cancel(self.controller.cancel_event)
         self.workflow_id = target
         self.parameters = validated
         self.fields = tuple(key for key in ("positive_prompt", "negative_prompt")
                             if key in workflows[target]["bindings"])
         self.context = {**self.context, "prompt_profile": None}
+
+    def switch_model(self, choice, *, registrations=()):
+        """One concrete choice for T2I, or a compatible checkpoint for editing."""
+        if self._closed or not isinstance(choice, ImageModelChoice):
+            raise OrchestratorError("画像調整のモデル選択が不正です")
+        if self.t2i_choices():
+            return self.switch_t2i(choice.workflow_id, choice.filename,
+                                   registrations=registrations, complete_missing=True)
+        if (choice.workflow_id != self.workflow_id or self.workflow_id not in SDXL_WORKFLOW_IDS
+                or sdxl_checkpoint_kind(choice.filename) != "illustrious"):
+            raise OrchestratorError("参照画像・マスク・ポーズを保持できるSDXLモデルを選択してください")
+        if choice.filename == model_selection_filename(self.workflow_id, self.parameters):
+            return
+        params = {**self.parameters, "checkpoint_model": choice.filename}
+        defaults = defaults_for(self.controller.config["workflows"], choice, registrations=registrations)
+        for key in ("steps", "cfg"):
+            if key in defaults:
+                params[key] = defaults[key]
+        validated = _validated(self.controller.config["workflows"], self.workflow_id, params, self.assets)
+        check_cancel(self.controller.cancel_event)
+        self.parameters = validated
 
     def apply_edits(self, prompts, numeric, checkpoint=None):
         """Validate the entire form before publishing anything."""
@@ -200,7 +272,7 @@ class ImageAdjustDraft(SinglePromptDraft):
     def revise(self, operation, cache, *, japanese=None, instruction=""):
         if operation != "regenerate":
             return super().revise(operation, cache, japanese=japanese, instruction=instruction)
-        result = image_prompts.revise_bundle(self, instruction)
+        result = image_prompts.rewrite_adjustment(self, instruction)
         self.parameters = _validated(self.controller.config["workflows"], self.workflow_id,
                                      result, self.assets)
 

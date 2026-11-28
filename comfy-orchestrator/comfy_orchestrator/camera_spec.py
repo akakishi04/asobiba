@@ -132,7 +132,7 @@ def apply_pair(values, spec, fmt):
     return result
 
 
-def remove_superseded(values, old, new, fmt):
+def remove_superseded(values, old, new, fmt, *, remove_unset=False):
     """Remove only exact host phrases of replaced fields; do not rewrite other content."""
     old, new = normalize(old), normalize(new)
     if fmt not in ("tags", "natural"):
@@ -141,7 +141,7 @@ def remove_superseded(values, old, new, fmt):
     positive = result["positive_prompt"]
     index = 1 if fmt == "tags" else 2
     for field, code in old.items():
-        if field not in new or new[field] == code:
+        if (field not in new and not remove_unset) or new.get(field) == code:
             continue
         term = OPTIONS[field][code][index]
         if fmt == "tags":
