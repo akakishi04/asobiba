@@ -210,6 +210,7 @@ class ApplicationSmokeTests(unittest.TestCase):
                             break
                     window = app.adjust_window
                     self.assertIsNotNone(window)
+                    self.assertEqual(set(window.model_box.cget("values")), set(app._image_choices))
                     self.assertEqual(str(window.generate_button.cget("state")), "normal")
                     window.editors["positive_prompt"].delete("1.0", "end")
                     window.editors["positive_prompt"].insert("1.0", "green tree")
@@ -261,6 +262,26 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertIn("green tree", app.adjust_draft.parameters["positive_prompt"])
                     self.assertIn("設定済", window.camera_button.cget("text"))
                     self.assertEqual(str(window.camera_button.cget("state")), "normal")
+
+                    # Model switching uses the already prepared pair and
+                    # runs via the shared worker, never a new image generation.
+                    from comfy_orchestrator.model_profiles import QWEN_FAST_ID, WAI_ID
+                    lightning = next(c for c in window.model_choices.values() if c.workflow_id == QWEN_FAST_ID)
+                    wai = next(c for c in window.model_choices.values()
+                               if c.workflow_id == WAI_ID and c.filename == core.DEFAULT_SDXL_CHECKPOINT)
+                    for choice in (lightning, wai):
+                        window.checkpoint.set(choice.label)
+                        window._switch_model()
+                        self.assertTrue(app.working)
+                        while True:
+                            kind, data = app.messages.get(timeout=5)
+                            app.event_router.dispatch(kind, data)
+                            if kind == "idle":
+                                break
+                        self.assertEqual(app.adjust_draft.workflow_id, choice.workflow_id)
+                        self.assertEqual(window.checkpoint.get(), choice.label)
+                        self.assertEqual(app.adjust_draft.parameters["seed"], 19)
+                    self.assertIn("from below", app.adjust_draft.parameters["positive_prompt"])
                     window._act("adopt")
                     self.assertEqual(app.adjust_draft.base_image.read_bytes(), derived.read_bytes())
                     self.assertIsNone(app.adjust_draft.assets["image"])
@@ -272,6 +293,7 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertIn("denoise", window.numeric)
                     self.assertEqual(window.camera_button.winfo_manager(), "")
                     self.assertNotIn("camera_spec", app.adjust_draft.parameters)
+                    self.assertTrue(all(c.workflow_id == I2I for c in window.model_choices.values()))
                     adjust_folder = Path(app.adjust_draft._temporary.name)
                     app._close_adjust()
                     self.assertFalse(adjust_folder.exists())
