@@ -286,7 +286,14 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertEqual(app.adjust_draft.base_image.read_bytes(), derived.read_bytes())
                     self.assertIsNone(app.adjust_draft.assets["image"])
                     with patch.object(gui.messagebox, "askyesno", return_value=True):
-                        window._act("i2i")
+                        window.route_var.set("I2I")
+                        window._switch_route()
+                        self.assertTrue(app.working)
+                        while True:
+                            kind, data = app.messages.get(timeout=5)
+                            app.event_router.dispatch(kind, data)
+                            if kind == "idle":
+                                break
                     self.assertEqual(app.adjust_draft.workflow_id, I2I)
                     self.assertEqual(app.adjust_draft.assets["image"], app.adjust_draft.base_image)
                     self.assertNotIn("width", window.numeric)
@@ -294,6 +301,43 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertEqual(window.camera_button.winfo_manager(), "")
                     self.assertNotIn("camera_spec", app.adjust_draft.parameters)
                     self.assertTrue(all(c.workflow_id == I2I for c in window.model_choices.values()))
+                    self.assertTrue(window.strength_row.winfo_manager())
+                    window._set_strength(0.75)
+                    self.assertEqual(window.numeric["denoise"].get(), "0.75")
+                    self.assertTrue(window.vision.get())
+                    window.vision.set(False)
+                    window.instruction.insert("1.0", "木を青く")
+                    def edit_reply(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+                        return validate({"tags": {"positive_prompt": "blue tree", "negative_prompt": "blurry"},
+                                         "natural": {"positive_prompt": "A blue tree.", "negative_prompt": "Avoid blur."},
+                                         "report": {"preserve": [], "change": ["木を青く"], "remove": []}})
+                    def edit_prepared(controller, request, workflow, params, **kwargs):
+                        self.assertEqual(workflow, I2I)
+                        self.assertEqual(kwargs["image"], app.adjust_draft.base_image)
+                        self.assertEqual(params["denoise"], 0.75)
+                        self.assertEqual(params["positive_prompt"], "blue tree")
+                        return {"status": "completed", "workflow_id": workflow,
+                                "parameters": params}, [derived], "edited-history"
+                    with patch.object(app.adjust_draft, "_session", side_effect=lambda action: action(None, None)), \
+                            patch("comfy_orchestrator.image_prompts.request_validated", side_effect=edit_reply), \
+                            patch.object(GenerationController, "generate_prepared", edit_prepared):
+                        window.run_edit_button.invoke()
+                        self.assertTrue(app.working)
+                        while True:
+                            kind, data = app.messages.get(timeout=5)
+                            app.event_router.dispatch(kind, data)
+                            if kind == "idle":
+                                break
+                    self.assertIn("木を青く", window.report_view.get("1.0", "end-1c"))
+                    self.assertEqual(window.instruction.get("1.0", "end-1c"), "")
+                    self.assertEqual(app.adjust_draft.parameters["positive_prompt"], "blue tree")
+                    window._act("undo")
+                    self.assertNotEqual(app.adjust_draft.parameters["positive_prompt"], "blue tree")
+                    window._act("redo")
+                    self.assertEqual(app.adjust_draft.parameters["positive_prompt"], "blue tree")
+                    with patch.object(gui.messagebox, "askyesno", return_value=True):
+                        window._act("continue")
+                    self.assertEqual(app.adjust_draft.assets["image"], app.adjust_draft.base_image)
                     adjust_folder = Path(app.adjust_draft._temporary.name)
                     app._close_adjust()
                     self.assertFalse(adjust_folder.exists())

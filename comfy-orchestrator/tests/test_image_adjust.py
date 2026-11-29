@@ -1,4 +1,5 @@
 """Independent refinement state, exact prepared generation, and input safety."""
+import base64
 import copy
 import json
 import tempfile
@@ -8,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import threading
 
-from comfy_orchestrator import core, image_prompts, camera_spec
+from comfy_orchestrator import core, image_prompts, camera_spec, adjustment_planner, lmstudio
+from comfy_orchestrator.adjustment_history import AdjustmentState
 from comfy_orchestrator.history import HistoryStore
 from comfy_orchestrator.image_adjust import ImageAdjustDraft, can_adjust, I2I, adjustment_model_choices
 from comfy_orchestrator.model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, ImageModelChoice
@@ -116,7 +118,8 @@ class ImageAdjustmentTests(unittest.TestCase):
         self.assertEqual(old_source.read_bytes(), b"other")
         self.assertEqual(draft.assets["image"], old_source)
         draft.use_base_as_input()
-        self.assertFalse(old_source.exists())
+        # Result restoration still needs the exact frozen source.
+        self.assertTrue(old_source.exists())
         self.assertEqual(draft.assets["image"].read_bytes(), b"new")
         self.assertTrue(self.other.is_file())
 
@@ -318,6 +321,160 @@ class ImageAdjustmentTests(unittest.TestCase):
                     with self.assertRaises(core.OrchestratorError):
                         draft.revise("regenerate", None, instruction="青いコート")
                 self.assertEqual(draft.parameters, before)
+
+    def test_visual_i2i_uses_same_frozen_baseline_for_observation_and_generation(self):
+        source = self.root / "previous_input.png"
+        source.write_bytes(b"old source")
+        draft = self.draft(self.entry(I2I, reference_image=source))
+        old_source = draft.assets["image"]
+        before = copy.deepcopy(draft.parameters)
+        observation = {key: "確認した外見" for key in adjustment_planner.OBSERVATION_FIELDS}
+        reply = {"tags": {"positive_prompt": "green tree, garden", "negative_prompt": "blurry"},
+                 "natural": {"positive_prompt": "A green tree in a garden.", "negative_prompt": "Avoid blur."},
+                 "report": {"preserve": ["庭"], "change": ["緑色の木"], "remove": []}}
+        client = SimpleNamespace(settings={"model": "test", "image_reasoning": "auto"},
+                                 loaded_context_length=32768, _vision_supported=True)
+        calls = []
+
+        def response(settings, route, payload):
+            calls.append(payload)
+            self.assertEqual(route, "/v1/chat/completions")
+            self.assertNotIn("max_tokens", payload)
+            self.assertEqual(payload["model"], "loaded")
+            name = payload["response_format"]["json_schema"]["name"]
+            content = payload["messages"][1]["content"]
+            if name == "image_adjust_observation":
+                self.assertEqual(content[1]["type"], "image_url")
+                self.assertEqual(base64.b64decode(content[1]["image_url"]["url"].split(",", 1)[1]), b"first")
+                self.assertEqual(draft.assets["image"], draft.base_image)
+                return {"choices": [{"message": {"content": json.dumps(observation)}}]}
+            self.assertEqual(name, "image_adjust_rewrite")
+            data = json.loads(content)
+            self.assertEqual(data["visual_observation"], observation)
+            self.assertEqual(data["generation_mode"], I2I)
+            self.assertEqual(data["denoise"], before["denoise"])
+            self.assertEqual(data["latest_instruction"], "木を緑色に")
+            return {"choices": [{"message": {"content": json.dumps(reply)}}]}
+
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(client, "loaded")) as session, \
+                patch.object(lmstudio, "_request", side_effect=response):
+            draft.apply_adjustment("木を緑色に", visual=True)
+        self.assertEqual(session.call_count, 1)
+        self.assertTrue(session.call_args.kwargs["visual"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(draft.report["change"], ["緑色の木"])
+        self.assertEqual(draft.report["observation"], observation)
+        self.assertEqual(draft.parameters["seed"], before["seed"])
+        self.assertEqual(draft.parameters["denoise"], before["denoise"])
+        self.assertEqual(draft.assets["image"], draft.base_image)
+        self.assertNotEqual(draft.assets["image"], old_source)
+        self.controller.generate_prepared.return_value = self.completed(draft)
+        draft.generate_variant()
+        self.controller.generate_prepared.assert_called_once()
+        self.assertEqual(self.controller.generate_prepared.call_args.kwargs["image"], draft.base_image)
+        draft.move_revision(0)
+        self.assertEqual(draft.parameters, before)
+        self.assertEqual(draft.assets["image"], old_source)
+        self.assertIsNone(draft.report)
+        draft.move_revision(1)
+        self.assertEqual(draft.assets["image"], draft.base_image)
+        self.assertEqual(draft.report["change"], ["緑色の木"])
+
+    def test_failed_or_unsupported_vision_does_not_change_draft(self):
+        source = self.root / "source.png"
+        source.write_bytes(b"old")
+        draft = self.draft(self.entry(I2I, reference_image=source))
+        before = AdjustmentState.capture(draft)
+        client = SimpleNamespace(_vision_supported=False, settings={})
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(client, "loaded")), \
+                patch.object(lmstudio, "_request") as send:
+            with self.assertRaisesRegex(core.OrchestratorError, "画像認識に対応"):
+                draft.apply_adjustment("木を緑色に", visual=True)
+            send.assert_not_called()
+        self.assertEqual(AdjustmentState.capture(draft), before)
+        self.assertEqual(len(draft.revisions.entries), 1)
+        self.controller.generate_prepared.assert_not_called()
+
+    def test_text_only_adjustment_has_no_image_request_and_no_i2i_rebind_for_t2i(self):
+        draft = self.draft()
+        reply = {"tags": {"positive_prompt": "green tree", "negative_prompt": "bad"},
+                 "natural": {"positive_prompt": "A green tree.", "negative_prompt": "Avoid blur."},
+                 "report": {"preserve": [], "change": ["緑色に変更"], "remove": []}}
+        def rewrite(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+            self.assertIsNone(json.loads(payload)["visual_observation"])
+            self.assertIn("report", schema["required"])
+            return validate(reply)
+        with patch.object(draft, "_session", side_effect=lambda action: action(None, None)) as session, \
+                patch.object(adjustment_planner, "observe_source") as observe, \
+                patch.object(image_prompts, "request_validated", side_effect=rewrite):
+            draft.apply_adjustment("緑色に変更", visual=False)
+        session.assert_called_once()
+        observe.assert_not_called()
+        self.assertIsNone(draft.assets["image"])
+        self.assertIsNone(draft.report["observation"])
+        self.assertIn("green tree", draft.parameters["positive_prompt"])
+
+    def test_switch_routes_and_restore_exact_previous_settings(self):
+        tags = {"positive_prompt": "tree", "negative_prompt": "bad"}
+        natural = {"positive_prompt": "A tree.", "negative_prompt": "Avoid blur."}
+        draft = self.draft(self.entry(params=image_prompts.bind_bundle(WAI_ID, tags, natural)))
+        initial = AdjustmentState.capture(draft)
+        draft.switch_adjustment_route("i2i", checkpoint=core.DEFAULT_SDXL_CHECKPOINT)
+        self.assertEqual(draft.adjustment_route, "i2i")
+        self.assertEqual(draft.assets["image"], draft.base_image)
+        self.assertEqual(draft.parameters["seed"], 19)
+        self.assertEqual(draft.parameters["denoise"], 0.53)
+        draft.apply_edits(draft.english(), self.values(draft, denoise="0.75"), core.DEFAULT_SDXL_CHECKPOINT)
+        draft.record_state("強度変更")
+        strong = AdjustmentState.capture(draft)
+        with patch.object(draft, "_base_dimensions", return_value={"width": 1024, "height": 768}):
+            draft.switch_adjustment_route("t2i", checkpoint=core.DEFAULT_SDXL_CHECKPOINT)
+        self.assertEqual(draft.adjustment_route, "t2i")
+        self.assertEqual((draft.parameters["width"], draft.parameters["height"]), (1024, 768))
+        self.assertIsNone(draft.assets["image"])
+        draft.move_revision(2)
+        self.assertEqual(AdjustmentState.capture(draft), strong)
+        draft.move_revision(0)
+        self.assertEqual(AdjustmentState.capture(draft), initial)
+        draft.apply_edits(draft.english(), self.values(draft, steps="15"))
+        draft.record_state("別の編集")
+        self.assertEqual(len(draft.revisions.entries), 2)
+        draft.reset_original()
+        self.assertEqual(AdjustmentState.capture(draft), initial)
+
+    def test_non_sdxl_i2i_transition_requires_explicit_checkpoint_and_preserves_undo(self):
+        draft = self.draft(self.entry(QWEN_ID, params=image_prompts.bind_bundle(
+            QWEN_ID, {"positive_prompt": "A tree.", "negative_prompt": "Avoid blur."},
+            {"positive_prompt": "tree", "negative_prompt": "blurry"})))
+        before = AdjustmentState.capture(draft)
+        with self.assertRaises(core.OrchestratorError):
+            draft.switch_adjustment_route("i2i")
+        self.assertEqual(AdjustmentState.capture(draft), before)
+        with patch.object(draft, "_session") as session:
+            draft.switch_adjustment_route("i2i", checkpoint=core.DEFAULT_SDXL_CHECKPOINT)
+            session.assert_not_called()
+        self.assertEqual(draft.english()["positive_prompt"], "tree")
+        draft.move_revision(0)
+        self.assertEqual(AdjustmentState.capture(draft), before)
+
+    def test_adopt_earlier_result_restores_its_settings_and_rebases_i2i(self):
+        draft = self.draft()
+        draft.switch_adjustment_route("i2i", checkpoint=core.DEFAULT_SDXL_CHECKPOINT)
+        before = copy.deepcopy(draft.parameters)
+        draft.accept_completed(self.completed(draft, seed=456))
+        first_source = draft.assets["image"]
+        draft.apply_edits(draft.english(), self.values(draft, seed="987", steps="10"),
+                          core.DEFAULT_SDXL_CHECKPOINT)
+        draft.record_state("別の設定")
+        edited = AdjustmentState.capture(draft)
+        draft.continue_from_result(0)
+        self.assertEqual(draft.parameters["seed"], 456)
+        self.assertEqual(draft.parameters["steps"], before["steps"])
+        self.assertEqual(draft.base_image.read_bytes(), b"other")
+        self.assertEqual(draft.assets["image"], draft.base_image)
+        self.assertTrue(first_source.is_file())
+        draft.move_revision(draft.revisions.position - 1)
+        self.assertEqual(AdjustmentState.capture(draft), edited)
 
     def test_missing_saved_input_or_wrong_selected_output_refused(self):
         entry = self.entry()

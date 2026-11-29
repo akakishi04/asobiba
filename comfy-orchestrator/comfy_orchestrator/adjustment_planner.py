@@ -108,12 +108,16 @@ def report_text(report):
         "調整方式: " + WORKFLOW_NAMES.get(report["mode"], report["mode"]) +
         (" / 画像認識あり" if report["observation"] else " / 画像認識なし"),
     ]
-    if report["observation"]:
-        lines.append("認識対象: " + report["source_name"])
+    lines.append("基準画像: " + report["source_name"])
     if report.get("denoise") is not None:
         lines.append(f"Denoise: {report['denoise']:g}")
     if not report["prompt_changed"]:
         lines.append("注意: 実行用プロンプトは変更されていません。")
+    changes = report.get("format_changes", {})
+    labels = {"added": "新規作成", "changed": "変更あり", "unchanged": "変更なし"}
+    if changes:
+        lines.append("文字列の差分: " + " / ".join(("タグ" if fmt == "tags" else "自然文") + " " + labels[state]
+                                                    for fmt, state in changes.items()))
     lines.extend(("", "LLMの修正計画（生成結果への反映は未検証）"))
     for key, label in REPORT_FIELDS.items():
         lines.append(label)
