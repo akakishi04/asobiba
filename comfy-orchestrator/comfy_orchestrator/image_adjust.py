@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .input_snapshot import copy_frozen_asset
+from .adjustment_history import AdjustmentHistory, AdjustmentState
 from . import image_prompts, camera_spec
 from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL,
                              ImageModelChoice, defaults_for)
@@ -144,12 +145,147 @@ class ImageAdjustDraft(SinglePromptDraft):
             draft.base_name = selected.name
             draft.results = []
             draft.result_parameters = []
+            draft.result_states = []
+            draft.report = None
+            draft.revisions = AdjustmentHistory(AdjustmentState.capture(draft))
             draft.group_id = uuid.uuid4().hex
             draft.source_history_id = entry.id
             return draft
         except BaseException:
             temporary.cleanup()
             raise
+
+    def record_state(self, label):
+        """Record committed changes only; UI text not yet applied is not history."""
+        self.revisions.record(label, AdjustmentState.capture(self))
+
+    def _restore_state(self, state):
+        if self._closed:
+            raise OrchestratorError("画像調整を閉じています")
+        if not image_file(state.base_image):
+            raise OrchestratorError("調整履歴の基準画像が見つかりません")
+        if any(path is not None and not image_file(path) for path in state.assets.values()):
+            raise OrchestratorError("調整履歴の参照素材が見つかりません")
+        workflows = self.controller.config["workflows"]
+        params = _validated(workflows, state.workflow_id, state.parameters, state.assets)
+        fields = tuple(key for key in image_prompts.FIELDS
+                       if key in workflows[state.workflow_id]["bindings"])
+        self.workflow_id, self.parameters = state.workflow_id, copy.deepcopy(params)
+        self.assets, self.context = dict(state.assets), copy.deepcopy(state.context)
+        self.base_image, self.base_name = state.base_image, state.base_name
+        self.report = copy.deepcopy(state.report)
+        self.fields = fields
+
+    def move_revision(self, index):
+        self.revisions.move(index, self._restore_state)
+
+    def reset_original(self):
+        self._restore_state(self.revisions.original)
+        self.record_state("元画像・元設定に戻す")
+
+    def continue_from_result(self, index):
+        """Restore the selected result's conditions, then make it the next base."""
+        if self._closed or type(index) is not int or not 0 <= index < len(self.results):
+            raise OrchestratorError("調整結果を選択してください")
+        state = self.result_states[index]
+        path = self.results[index]
+        base = copy_frozen_asset(path, Path(self._temporary.name), "base_" + uuid.uuid4().hex)
+        assets = dict(state.assets)
+        if state.workflow_id == I2I:
+            assets["image"] = base
+        next_state = AdjustmentState(state.workflow_id, state.parameters, assets,
+                                     state.context, base, path.name, state.report)
+        try:
+            self._restore_state(next_state)
+        except BaseException:
+            base.unlink(missing_ok=True)
+            raise
+        self.record_state(f"結果 {index + 1} から続ける")
+
+    @property
+    def adjustment_route(self):
+        kind = self.controller.config["workflows"][self.workflow_id]["kind"]
+        return kind if kind in ("t2i", "i2i") else "original"
+
+    def _base_dimensions(self):
+        try:
+            from PIL import Image, ImageOps
+            with Image.open(self.base_image) as source:
+                width, height = ImageOps.exif_transpose(source).size
+        except (ImportError, OSError, ValueError) as exc:
+            raise OrchestratorError("基準画像の解像度を取得できません。Pillowと画像形式を確認してください") from exc
+        # Align down to the SDXL latent grid. Never silently reduce a large
+        # image to an unrelated resolution.
+        values = {"width": width // 8 * 8, "height": height // 8 * 8}
+        for key, value in values.items():
+            check_param(key, value)
+        if (values["width"], values["height"]) != (width, height):
+            self.controller.note(f"T2I解像度を8の倍数に調整: {width}×{height} → {values['width']}×{values['height']}")
+        return values
+
+    def switch_adjustment_route(self, route, *, checkpoint=None, registrations=()):
+        """Explicitly change source routing, never auto-switch an architecture."""
+        if self._closed or route not in ("t2i", "i2i"):
+            raise OrchestratorError("調整方式が不正です")
+        if route == self.adjustment_route:
+            return
+        target = WAI_ID if route == "t2i" else I2I
+        workflows = self.controller.config["workflows"]
+        if not supported_workflow(target, workflows):
+            raise OrchestratorError("切り替え先のSDXLワークフローがありません")
+        checkpoint = checkpoint or model_selection_filename(self.workflow_id, self.parameters)
+        if sdxl_checkpoint_kind(checkpoint) != "illustrious":
+            raise OrchestratorError("I2I対応の非Turbo SDXLモデルを明示的に選択してください")
+        split_checkpoint_option({"checkpoint_model": checkpoint}, {target})
+        clean, bundle = image_prompts.split_saved(self.parameters, self.workflow_id)
+        bundle = bundle or image_prompts.make_bundle(self.workflow_id, clean, None)
+        # Validate geometry before any optional conversion.
+        dimensions = (self._base_dimensions() if route == "t2i" else {})
+        if "tags" not in bundle["prompts"]:
+            bundle = image_prompts.complete_formats(self)
+        choice = ImageModelChoice("", target, checkpoint)
+        params = {**defaults_for(workflows, choice, registrations=registrations),
+                  **bundle["prompts"]["tags"], **dimensions,
+                  "seed": clean["seed"], "checkpoint_model": checkpoint}
+        if self.workflow_id in SDXL_WORKFLOW_IDS and checkpoint == model_selection_filename(self.workflow_id, clean):
+            for key in ("steps", "cfg"):
+                params[key] = clean[key]
+        params = image_prompts.bind_bundle(target, params, bundle["prompts"].get("natural"),
+                                           bundle["instructions"])
+        assets = {"image": self.base_image if route == "i2i" else None,
+                  "mask_image": None, "pose_image": None, "composition_image": None}
+        validated = _validated(workflows, target, params, assets)
+        check_cancel(self.controller.cancel_event)
+        state = AdjustmentState(target, validated, assets, {**self.context, "prompt_profile": None},
+                                self.base_image, self.base_name, self.report)
+        self._restore_state(state)
+        self.record_state("I2Iへ変更" if route == "i2i" else "T2Iへ変更")
+
+    def apply_adjustment(self, instruction, *, visual=False):
+        """Plan an edit and publish only after both observation and rewrite succeed."""
+        if self._closed or type(visual) is not bool:
+            raise OrchestratorError("画像調整の設定が不正です")
+        before = AdjustmentState.capture(self)
+        try:
+            if self.workflow_id == I2I:
+                # The actual frozen output, not the original I2I input, is
+                # both the VLM's subject and the next diffusion source.
+                self.assets = {"image": self.base_image, "mask_image": None,
+                               "pose_image": None, "composition_image": None}
+                self.parameters = _validated(self.controller.config["workflows"],
+                                             self.workflow_id, self.parameters, self.assets)
+            updated, report = image_prompts.rewrite_adjustment(
+                self, instruction, with_report=True, visual=visual)
+            check_cancel(self.controller.cancel_event)
+            self.parameters = _validated(self.controller.config["workflows"],
+                                         self.workflow_id, updated, self.assets)
+            self.report = report
+        except BaseException:
+            # Preserve the model-release safety flag set by _session.
+            self._restore_state(before)
+            raise
+        self.record_state("修正: " + instruction.strip())
+        self.controller.note("画像調整: 修正計画を反映しました（生成結果への反映は未確認）")
 
     @property
     def numeric_fields(self):
@@ -315,6 +451,8 @@ class ImageAdjustDraft(SinglePromptDraft):
         self.parameters = copy.deepcopy(params)
         self.results.extend(paths)
         self.result_parameters.extend(copy.deepcopy(params) for _ in paths)
+        self.result_states.extend(AdjustmentState.capture(self) for _ in paths)
+        self.record_state("生成結果")
         return paths[-1], history_id
 
     def adopt_result(self, path):
@@ -322,11 +460,9 @@ class ImageAdjustDraft(SinglePromptDraft):
         path = Path(path)
         if path not in self.results or not image_file(path):
             raise OrchestratorError("調整結果から基準画像を選択してください")
-        previous = self.base_image
         base = copy_frozen_asset(path, Path(self._temporary.name), "base_" + uuid.uuid4().hex)
         self.base_image, self.base_name = base, path.name
-        if previous not in self.assets.values():
-            previous.unlink(missing_ok=True)
+        # Older revisions/results may still refer to the previous base.
 
     def use_base_as_input(self):
         """Explicitly switch to the registered I2I graph with the selected baseline.
@@ -343,11 +479,9 @@ class ImageAdjustDraft(SinglePromptDraft):
         assets = {"image": self.base_image, "mask_image": None,
                   "pose_image": None, "composition_image": None}
         validated = _validated(workflows, I2I, params, assets)
-        previous = self.assets.get("image")
         self.workflow_id = I2I
         self.parameters = validated
         self.assets = assets
-        if previous and previous != self.base_image and previous.name.startswith("base_"):
-            previous.unlink(missing_ok=True)
+        # Keep frozen inputs until the session closes so old results can be restored.
         self.fields = tuple(key for key in ("positive_prompt", "negative_prompt") if key in binds)
         self.context = {**self.context, "prompt_profile": None}
