@@ -139,15 +139,17 @@ class SinglePromptDraft:
                 pending.append((key, kind, source, official))
         return pending
 
-    def _session(self, action):
+    def _session(self, action, *, visual=False):
         config = self.controller.config
-        settings = dict(config["llm"], send_reference_to_llm=False)
+        settings = dict(config["llm"], send_reference_to_llm=bool(visual))
         if settings.get("model", "") in ("", "SELECT_IN_GUI"):
             raise OrchestratorError("LM Studioのモデルを選択してください")
         check_cancel(self.controller.cancel_event)
         release_comfy_before_llm(config["comfyui"], progress=self.controller.note)
         check_cancel(self.controller.cancel_event)
         client = LMStudio(settings)
+        if visual:
+            client._has_visual_input = True
         instance = None
         try:
             self.controller.note("LM Studio: モデル一覧を確認し、必要なモデルをロード")
