@@ -91,6 +91,56 @@ class ImageAdjustmentTests(unittest.TestCase):
         self.assertEqual(generation["job_id"], "test-job")
         self.assertEqual(generation["outputs"], [self.other.name])
 
+    def test_malformed_explanation_does_not_discard_valid_prompt_pairs(self):
+        draft = self.draft()
+        reply = {"tags": {"positive_prompt": "green tree", "negative_prompt": "bad"},
+                 "natural": {"positive_prompt": "A green tree.", "negative_prompt": "Avoid blur."},
+                 "report": {"preserve": "庭を維持", "change": ["木を緑に", "", 42],
+                            "remove": None}}
+
+        def rewrite(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+            self.assertIn("JSON arrays of nonempty strings", system)
+            return validate(reply)
+
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)), \
+                patch.object(image_prompts, "request_validated", side_effect=rewrite):
+            draft.apply_adjustment("木を緑に")
+        self.assertEqual(draft.parameters["positive_prompt"], "green tree")
+        self.assertEqual(draft.report["preserve"], ["庭を維持"])
+        self.assertEqual(draft.report["change"], ["木を緑に"])
+        self.assertEqual(draft.report["report_unavailable"], ["remove"])
+        self.assertTrue(draft.report["report_warnings"])
+        text = adjustment_planner.report_text(draft.report)
+        self.assertIn("取得不可", text)
+        self.assertIn("形式の問題", text)
+        row, = self.diagnostics(draft)
+        self.assertEqual(row["report"]["report_warnings"], draft.report["report_warnings"])
+
+    def test_report_item_count_and_length_no_longer_abort_plan(self):
+        values = [f"維持項目{i}" for i in range(12)] + ["長" * 300]
+        report = adjustment_planner.normalize_report(
+            {"preserve": values, "change": [], "remove": []})
+        self.assertEqual(report["preserve"], values)
+        self.assertEqual(report["report_unavailable"], [])
+        self.assertEqual(report["report_warnings"], [])
+        missing = adjustment_planner.normalize_report(None)
+        self.assertEqual(set(missing["report_unavailable"]), {"preserve", "change", "remove"})
+
+    def test_bad_execution_prompt_still_rejected_with_invalid_explanation(self):
+        draft = self.draft()
+        before = AdjustmentState.capture(draft)
+        reply = {"tags": {"positive_prompt": "", "negative_prompt": "bad"},
+                 "natural": {"positive_prompt": "A green tree.", "negative_prompt": "Avoid blur."},
+                 "report": {"preserve": None, "change": [], "remove": []}}
+        def rewrite(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+            return validate(reply)
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)), \
+                patch.object(image_prompts, "request_validated", side_effect=rewrite):
+            with self.assertRaises(core.OrchestratorError):
+                draft.apply_adjustment("木を緑に")
+        self.assertEqual(AdjustmentState.capture(draft), before)
+        self.controller.generate_prepared.assert_not_called()
+
     def test_diagnostic_retains_observation_when_rewrite_fails(self):
         draft = self.draft()
         before = AdjustmentState.capture(draft)

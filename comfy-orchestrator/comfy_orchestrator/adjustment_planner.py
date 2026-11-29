@@ -80,8 +80,8 @@ def observe_source(client, instance, source, *, progress=None, cancel_event=None
 
 def report_schema():
     return {"type": "object", "properties": {
-        key: {"type": "array", "maxItems": 8,
-              "items": {"type": "string", "minLength": 1, "maxLength": 240}}
+        key: {"type": "array", "maxItems": 32,
+              "items": {"type": "string", "minLength": 1, "maxLength": 1000}}
         for key in REPORT_FIELDS}, "required": list(REPORT_FIELDS), "additionalProperties": False}
 
 
@@ -95,6 +95,55 @@ def validate_report(value):
                 any(not isinstance(item, str) or not item.strip() or len(item) > 240 for item in items)):
             raise OrchestratorError(f"修正計画の「{label}」が不正です")
         result[key] = [item.strip() for item in items]
+    return result
+
+
+def normalize_report(value):
+    """Recover display-only metadata without inventing edits or relaxing prompt validation.
+
+    Preserve valid text verbatim except surrounding whitespace. A malformed
+    field is explicitly distinguished from an intentionally empty list.
+    Hard display bounds protect the local UI; any omitted material is reported.
+    """
+    result = {}
+    warnings = []
+    unavailable = []
+    if not isinstance(value, dict):
+        warnings.append("修正計画全体: オブジェクトを取得できません（型: " + type(value).__name__ + "）")
+        value = {}
+    elif set(value) - set(REPORT_FIELDS):
+        warnings.append("修正計画: 未定義の項目を除外しました")
+    for key, label in REPORT_FIELDS.items():
+        if key not in value:
+            result[key] = []
+            unavailable.append(key)
+            warnings.append(f"{label}: 項目を取得できません")
+            continue
+        raw = value[key]
+        if isinstance(raw, str):
+            warnings.append(f"{label}: 単一文字列を1項目として扱いました")
+            raw = [raw]
+        if not isinstance(raw, list):
+            result[key] = []
+            unavailable.append(key)
+            warnings.append(f"{label}: 配列ではありません（型: {type(raw).__name__}）")
+            continue
+        items = []
+        invalid = 0
+        for item in raw[:64]:
+            if not isinstance(item, str) or not item.strip() or len(item) > 2000:
+                invalid += 1
+                continue
+            items.append(item.strip())
+        if invalid:
+            warnings.append(f"{label}: 空欄・型違い・2000文字超の項目を{invalid}件除外しました")
+        if len(raw) > 64:
+            warnings.append(f"{label}: {len(raw)}項目中、先頭64項目のみ確認しました")
+        if raw and not items:
+            unavailable.append(key)
+        result[key] = items
+    result["report_warnings"] = warnings
+    result["report_unavailable"] = unavailable
     return result
 
 
@@ -119,11 +168,14 @@ def report_text(report):
         lines.append("文字列の差分: " + " / ".join(("タグ" if fmt == "tags" else "自然文") + " " + labels[state]
                                                     for fmt, state in changes.items()))
     lines.extend(("", "LLMの修正計画（生成結果への反映は未検証）"))
+    if report.get("report_warnings"):
+        lines.append("注意: 修正計画の表示用データに形式の問題があります。実行プロンプトとは別です。")
+        lines.extend("  ・" + warning for warning in report["report_warnings"])
     for key, label in REPORT_FIELDS.items():
         lines.append(label)
         lines.extend("  ・" + item for item in report[key])
         if not report[key]:
-            lines.append("  なし")
+            lines.append("  取得不可" if key in report.get("report_unavailable", ()) else "  なし")
     if report["observation"]:
         lines.extend(("", "画像認識結果（LLMによる観察・誤認識の可能性あり）"))
         lines.extend(label + ": " + report["observation"][key]

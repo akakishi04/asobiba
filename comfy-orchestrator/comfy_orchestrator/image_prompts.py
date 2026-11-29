@@ -451,6 +451,8 @@ def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False, o
     if with_report:
         system += (
             "\nReturn the report lists preserve, change, and remove in concise natural Japanese. "
+            "Use JSON arrays of nonempty strings, not a single string, nested objects, or null. "
+            "Aim for at most 8 concise items per list, each under 240 characters; group related details. "
             "They must describe the intended changes actually expressed by the returned prompts, "
             "not claim that image generation has succeeded. Empty lists are allowed where appropriate. "
             "When visual_observation is supplied, use it as fallible evidence of the baseline image. "
@@ -486,7 +488,11 @@ def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False, o
                        visual_observation=None)
 
     def validate(reply):
-        if set(reply) != set(schema["required"]):
+        required = set(schema["required"])
+        # Only the explanatory Japanese report is optional on recovery.
+        # Prompt pairs, camera constraints and extra top-level keys stay strict.
+        mandatory = required - {"report"} if with_report else required
+        if not mandatory <= set(reply) <= required:
             raise OrchestratorError("画像調整の応答形式が不正です")
         changed = {key: pair(reply[key]) for key in FORMATS}
         kept_camera = dict(camera)
@@ -513,7 +519,10 @@ def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False, o
                              [*bundle["instructions"], instruction])
         if not with_report:
             return result
-        report = adjustment_planner.validate_report(reply["report"])
+        report = adjustment_planner.normalize_report(reply.get("report"))
+        if report["report_warnings"]:
+            draft.controller.note("画像調整: 修正計画の表示用データに形式の問題あり / "
+                                  + " / ".join(report["report_warnings"]))
         report.update(instruction=instruction, mode=draft.workflow_id,
                       source_name=draft.base_name,
                       observation=observation, denoise=clean.get("denoise"),
