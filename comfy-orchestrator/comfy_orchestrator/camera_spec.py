@@ -18,8 +18,8 @@ OPTIONS = {
                        "View the subject from their front-left side.", -45),
         "front_right": ("斜め前・右", "front three-quarter view from subject's right",
                         "View the subject from their front-right side.", 45),
-        "left": ("左側面", "left profile view", "View the subject from their left side.", -90),
-        "right": ("右側面", "right profile view", "View the subject from their right side.", 90),
+        "left": ("左側面", "view from subject's left side", "View the subject from their left side.", -90),
+        "right": ("右側面", "view from subject's right side", "View the subject from their right side.", 90),
         "back_left": ("斜め後ろ・左", "rear three-quarter view from subject's left",
                       "View the subject from their rear-left side.", -135),
         "back_right": ("斜め後ろ・右", "rear three-quarter view from subject's right",
@@ -103,14 +103,114 @@ def policy(spec):
         "\nHOST CAMERA CONSTRAINTS (higher priority than free text and reference framing): "
         + " ".join(clauses(spec, "natural")) +
         " Camera viewpoint, framing and lens are independent of the subject's pose, gaze and orientation. "
+        "A side camera position does not require a strict facial profile; preserve head turns and gaze. "
         "Preserve the requested subject and costume. Do not add conflicting framing, angles, lens or roll "
         "to either positive or negative prompt. Unspecified camera fields remain free. "
         "The host appends the specified camera phrases to the positives; do not repeat them."
     )
 
 
+# Only recognized standalone camera tags are host-replaceable. Never strip
+# weighted/quoted groups or substrings of lighting, anatomy, or object tags.
+_TAG_ALIASES = {
+    ("azimuth", "left"): ("left profile view", "left side view", "from the left side", "from subject's left side"),
+    ("azimuth", "right"): ("right profile view", "right side view", "from the right side", "from subject's right side"),
+    ("elevation", "low"): ("low angle", "low-angle view", "low angle view", "from a low angle"),
+    ("elevation", "high"): ("high angle", "high-angle view", "high angle view", "from a high angle"),
+    ("shot_size", "full"): ("full-body shot", "full body shot", "full-body view", "full body view", "full-body"),
+    ("lens", "wide"): ("wide angle", "wide-angle lens", "wide angle lens"),
+}
+
+
+def _tag_terms(field, code):
+    return (OPTIONS[field][code][1], *_TAG_ALIASES.get((field, code), ()))
+
+
+def _split_tags(text):
+    """Split top-level commas, preserving weights, quotes and escaped commas."""
+    parts, stack, start, quoted, escaped = [], [], 0, False, False
+    for index, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            if ch in "([{":
+                stack.append(ch)
+            elif ch in ")]}" and stack and "([{"[")]}".index(ch)] == stack[-1]:
+                stack.pop()
+            elif ch == "," and not stack:
+                parts.append(text[start:index].strip())
+                start = index + 1
+    if quoted or stack:
+        # Unbalanced user syntax is left intact, rather than destructively split.
+        return [text.strip()]
+    parts.append(text[start:].strip())
+    return [part for part in parts if part]
+
+
+def _tag_camera(positive, spec):
+    parts = _split_tags(positive)
+    for field, code in spec.items():
+        known = {term.casefold() for key in OPTIONS[field] for term in _tag_terms(field, key)}
+        canonical = OPTIONS[field][code][1]
+        # Only the camera field explicitly set by the host is authoritative.
+        # Keep the location of the first recognized tag and remove duplicates.
+        result, inserted = [], False
+        for part in parts:
+            if part.casefold() in known:
+                if not inserted:
+                    result.append(canonical)
+                    inserted = True
+            else:
+                result.append(part)
+        if not inserted:
+            result.append(canonical)
+        parts = result
+    return ", ".join(parts)
+
+
+# Conservative, same-intent natural aliases. Require camera/framing language,
+# rather than interpreting e.g. "light from below" or "her right hand".
+_NATURAL_ALIASES = {
+    ("azimuth", "left"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+left side\b",
+    ("azimuth", "right"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+right side\b",
+    ("elevation", "low"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captures?)\b[^.!?\n]{0,160}\bfrom\s+a\s+low angle\b|\b(?:low[- ]angle (?:view|shot|camera|perspective))\b",
+    ("elevation", "high"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captures?)\b[^.!?\n]{0,160}\bfrom\s+a\s+high angle\b|\b(?:high[- ]angle (?:view|shot|camera|perspective))\b",
+    ("shot_size", "full"): r"\b(?:show(?:s|ing)?|frame(?:s|d)?|captur(?:e|es|ed|ing))\b[^.!?\n]{0,70}\b(?:full body|entire body)\b[^.!?\n]{0,40}\bfeet\b|\bfull[- ]body (?:shot|framing|view)\b",
+}
+
+
+def _natural_camera(positive, spec):
+    for field, code in spec.items():
+        canonical = OPTIONS[field][code][2]
+        pattern = re.compile(r"(?<!\S)" + re.escape(canonical) + r"(?=\s|$)", re.I)
+        matches = list(pattern.finditer(positive))
+        # Remove exact duplicate host sentences, or a redundant host sentence
+        # when the same camera is already unambiguously stated in scene prose.
+        other = pattern.sub("", positive).strip()
+        alias = _NATURAL_ALIASES.get((field, code))
+        if alias and re.search(alias, other, re.I):
+            positive = other
+            continue
+        if matches:
+            first = matches[0]
+            positive = positive[:first.end()] + pattern.sub("", positive[first.end():])
+            positive = positive.strip()
+            continue
+        positive = positive.rstrip().rstrip(",")
+        if positive[-1:] not in (".", "!", "?"):
+            positive += "."
+        positive += " " + canonical
+    return positive.strip()
+
+
 def apply_pair(values, spec, fmt):
-    """Append host terms to a standalone positive without changing its negative."""
+    """Compile explicit host camera fields once per format; never change negative."""
     terms = clauses(spec, fmt)
     result = dict(values)
     if not terms:
@@ -118,15 +218,8 @@ def apply_pair(values, spec, fmt):
     positive = result.get("positive_prompt")
     if not isinstance(positive, str) or not positive.strip():
         raise OrchestratorError("カメラ指定を適用するPositiveが空です")
-    existing = {part.strip().casefold() for part in positive.split(",")} if fmt == "tags" else None
-    missing = [term for term in terms if (term.casefold() not in existing if existing is not None
-                                          else term.casefold() not in positive.casefold())]
-    if missing:
-        separator = ", " if fmt == "tags" else " "
-        positive = positive.rstrip().rstrip(",")
-        if fmt == "natural" and positive[-1:] not in (".", "!", "?"):
-            positive += "."
-        positive += separator + separator.join(missing)
+    spec = normalize(spec)
+    positive = _tag_camera(positive, spec) if fmt == "tags" else _natural_camera(positive, spec)
     check_param("positive_prompt", positive)
     result["positive_prompt"] = positive
     return result
@@ -145,8 +238,8 @@ def remove_superseded(values, old, new, fmt, *, remove_unset=False):
             continue
         term = OPTIONS[field][code][index]
         if fmt == "tags":
-            positive = re.sub(r"(^|,\s*)" + re.escape(term) + r"(?=\s*(?:,|$))",
-                              "", positive, flags=re.I).lstrip(" ,")
+            known = {item.casefold() for item in _tag_terms(field, code)}
+            positive = ", ".join(part for part in _split_tags(positive) if part.casefold() not in known)
         else:
             positive = re.sub(r"(?:^|\s+)" + re.escape(term) + r"(?=\s|$)",
                               "", positive, flags=re.I).strip()

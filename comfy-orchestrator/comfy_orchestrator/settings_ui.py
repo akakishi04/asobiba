@@ -84,7 +84,7 @@ class ConnectionPanel:
                 ttk.Combobox(format_row, textvariable=variables.structured_output_format,
                              values=tuple(OUTPUT_FORMAT_LABELS.values()), state="readonly", width=15).pack(side="left")
         if variables.prompt_fidelity_review is not None:
-            ttk.Checkbutton(connection, text="画像プロンプト照合（T2I・2段階）",
+            ttk.Checkbutton(connection, text="画像プロンプト照合（T2I・3段階）",
                             variable=variables.prompt_fidelity_review).grid(
                 row=5, column=0, columnspan=2, sticky="w", pady=(2, 2))
         settings_actions = ttk.Frame(connection)

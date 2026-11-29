@@ -1,4 +1,4 @@
-"""Opt-in, two-pass T2I prompt fidelity review using the same loaded LLM.
+"""Opt-in, scene-aware T2I prompt fidelity review using the same loaded LLM.
 
 The reviewer owns only the two standalone English prompt pairs, never workflow,
 sampler, LoRA or other numeric settings. Its semantic judgment is fallible.
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from . import camera_spec, image_prompts, structured_format
+from . import camera_spec, image_prompts, structured_format, scene_constraints
 from .parameters import OrchestratorError
 from .prompt_inference import check_cancel, request_validated
 from .workflow_registry import validate_plan
@@ -110,7 +110,7 @@ def candidate(plan, workflows):
 
 
 def review(client, instance, plan, workflows, *, request, character_traits,
-           observation, reference_role, progress=None, cancel_event=None):
+           observation, reference_role, scene_plan=None, progress=None, cancel_event=None):
     check_cancel(cancel_event)
     workflow, fmt, pairs = candidate(plan, workflows)
     warnings = tag_warnings(pairs["tags"]) if "tags" in pairs else []
@@ -123,6 +123,7 @@ def review(client, instance, plan, workflows, *, request, character_traits,
         "active_format": fmt,
         "candidate_prompts": pairs,
         "format_warnings": warnings,
+        "scene_constraints": scene_plan,
     }
     schema = {"type": "object", "properties": {
         key: image_prompts.pair_schema() for key in image_prompts.FORMATS},
@@ -137,9 +138,10 @@ def review(client, instance, plan, workflows, *, request, character_traits,
         return checked
 
     if progress:
-        progress("画像プロンプト: 精度重視 2/2 — 元指示と両形式を照合")
+        progress("画像プロンプト: 精度重視 3/3 — 元指示・空間関係・両形式を照合")
     reviewed = request_validated(
-        client, instance, REVIEW_POLICY, structured_format.serialize(payload, client.settings),
+        client, instance, REVIEW_POLICY + scene_constraints.COMPILATION_POLICY,
+        structured_format.serialize(payload, client.settings),
         schema, "image_prompt_fidelity_review", validate, progress, cancel_event, direct_answer=True,
     )
     check_cancel(cancel_event)

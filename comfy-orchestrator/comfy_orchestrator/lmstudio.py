@@ -27,7 +27,7 @@ from .model_runtime import record_model_event
 from .prompt_inference import (structured_payload, read_json_reply, request_compatible, request_validated,
                                image_reasoning_option, image_reasoning_description,
                                token_policy_description)
-from . import h3_prompt, structured_format, image_prompt_quality
+from . import h3_prompt, structured_format, image_prompt_quality, scene_constraints
 from .prompt_profiles import (
     DEFAULT_T2I_PROFILE, T2I_PROFILE_LEGACY,
     DEFAULT_I2I_PROFILE, I2I_PROFILE_LEGACY,
@@ -514,22 +514,32 @@ class LMStudio:
                 system += camera_policy(self.settings.get("_camera_spec"))
             schema = extend_schema(plan_schema(workflows), workflows)
             if fidelity_review:
-                # Both passes share one model load. The original workflow and
-                # generation settings never become editable by the reviewer.
+                # Scene planning, authoring and review share one loaded model.
+                role = "composition_only" if self._has_visual_input and composition_only else "none"
+                scene = scene_constraints.plan(
+                    self, instance_id, request=text, character_traits=character_traits,
+                    observation=observed, reference_role=role, progress=progress,
+                    cancel_event=cancel_event)
+                scene_text = structured_format.serialize(scene, self.settings)
+                prior = message["content"]
+                blocks = (prior, scene_text) if isinstance(prior, structured_format.StructuredText) else (scene_text,)
+                message["content"] = structured_format.compose(
+                    prior + "\nAdvisory scene graph (not image prompt syntax):\n" + scene_text, *blocks)
                 if progress:
-                    progress("画像プロンプト: 精度重視 1/2 — 初稿作成")
+                    progress("画像プロンプト: 精度重視 2/3 — 場面構造から初稿作成")
                 def validate_candidate(reply):
                     image_prompt_quality.candidate(reply, workflows)
                     return reply
                 draft = request_validated(
-                    self, instance_id, system + image_prompt_quality.AUTHOR_POLICY,
+                    self, instance_id, system + image_prompt_quality.AUTHOR_POLICY
+                    + scene_constraints.COMPILATION_POLICY,
                     message["content"], schema, "comfy_plan", validate_candidate,
                     progress, cancel_event, direct_answer=True,
                 )
                 return image_prompt_quality.review(
                     self, instance_id, draft, workflows, request=text,
                     character_traits=character_traits, observation=observed,
-                    reference_role="composition_only" if self._has_visual_input and composition_only else "none",
+                    reference_role=role, scene_plan=scene,
                     progress=progress, cancel_event=cancel_event,
                 )
             if supports_plan(workflows) and (image_reasoning_option(self) is not None

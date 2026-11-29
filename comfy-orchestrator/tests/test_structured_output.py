@@ -148,6 +148,10 @@ class StructuredOutputTests(unittest.TestCase):
                                                structured_input_format="toon"))
                 replies = [answer(sf.encode(first,"toon"))]
                 if quality == "review":
+                    scene = {"entities": [{"id":"cup1","kind":"object","description":"blue cup"}],
+                             "relations": [], "requirements":["blue cup"], "assumptions":[],
+                             "exclusions":[], "uncertainties":[]}
+                    replies.insert(0, answer(sf.encode(scene,"toon")))
                     replies.append(answer(sf.encode(review,"toon")))
                 with patch.object(client, "_ensure_loaded", return_value="i"), \
                         patch.object(client, "unload_selected"), \
@@ -155,7 +159,7 @@ class StructuredOutputTests(unittest.TestCase):
                     got = client.interpret("青いカップ", workflows, None)
                 self.assertEqual(got["parameters"], tags)
                 self.assertEqual(got["alternate_prompt"], natural)
-                self.assertEqual(send.call_count, 1 if quality == "standard" else 2)
+                self.assertEqual(send.call_count, 1 if quality == "standard" else 3)
                 self.assertTrue(all("response_format" not in call.args[2] for call in send.call_args_list))
 
     def test_usage_reports_output_and_decode_vs_schema(self):

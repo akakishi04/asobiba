@@ -1,4 +1,4 @@
-"""Offline two-pass fidelity review: model scope, contracts and load lifecycle."""
+"""Offline scene-aware fidelity review: model scope, contracts and load lifecycle."""
 import json
 import threading
 import unittest
@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from comfy_orchestrator import core, image_prompt_quality as quality, lmstudio, image_prompts
+from comfy_orchestrator import core, image_prompt_quality as quality, lmstudio, image_prompts, scene_constraints
 from comfy_orchestrator.jobs import JobCancellationRequested
 from comfy_orchestrator.prompt_cache import make_cache_key
 from comfy_orchestrator.model_profiles import QWEN21_ID
@@ -65,21 +65,29 @@ class ImagePromptQualityTests(unittest.TestCase):
                 self.assertEqual(seen[0][1]["host_camera"], {"elevation":"level"})
                 self.assertEqual(first["parameters"]["positive_prompt"], "cup")
 
-    def test_real_request_path_two_calls_one_load_and_json_schema(self):
+    def test_real_request_path_three_calls_one_load_and_json_schema(self):
         workflow = "wai_t2i_basic"
         workflows = {workflow: self.workflows[workflow]}
         first = {"workflow_id": workflow, "parameters": {"positive_prompt": "cup", "negative_prompt": "blur"},
                  image_prompts.ALT: {"positive_prompt": "A cup.", "negative_prompt": "Avoid blur."}}
+        scene = {"entities": [{"id":"cup1","kind":"object","description":"blue cup"}],
+                 "relations": [], "requirements": ["blue cup"], "assumptions": [],
+                 "exclusions": [], "uncertainties": []}
         sent = []
         def fake(settings, route, payload=None):
             self.assertEqual(route, "/v1/chat/completions")
             name = payload["response_format"]["json_schema"]["name"]
             sent.append(name)
-            if name == "comfy_plan":
+            if name == "image_scene_constraints":
+                self.assertIn("scene graph", payload["messages"][0]["content"])
+                answer = scene
+            elif name == "comfy_plan":
                 self.assertIn("T2I INTENT FIDELITY", payload["messages"][0]["content"])
+                self.assertIn("cup1", payload["messages"][1]["content"])
                 answer = first
             elif name == "image_prompt_fidelity_review":
                 self.assertIn("second-pass", payload["messages"][0]["content"])
+                self.assertEqual(json.loads(payload["messages"][1]["content"])["scene_constraints"], scene)
                 answer = {"tags": TAGS, "natural": NATURAL}
             else:
                 self.fail(name)
@@ -89,7 +97,7 @@ class ImagePromptQualityTests(unittest.TestCase):
                 patch.object(client, "unload_selected") as unload, \
                 patch.object(lmstudio, "_request", side_effect=fake):
             result = client.interpret("窓辺の木の机に青いカップ", workflows, None)
-        self.assertEqual(sent, ["comfy_plan", "image_prompt_fidelity_review"])
+        self.assertEqual(sent, ["image_scene_constraints", "comfy_plan", "image_prompt_fidelity_review"])
         load.assert_called_once()
         unload.assert_called_once()
         self.assertEqual(result["parameters"]["positive_prompt"], TAGS["positive_prompt"])

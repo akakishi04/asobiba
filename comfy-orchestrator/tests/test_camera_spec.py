@@ -52,6 +52,28 @@ class CameraTests(unittest.TestCase):
         clean = camera.remove_superseded(natural, old, new, "natural")
         self.assertEqual(clean, NATURAL)
 
+    def test_camera_aliases_do_not_force_face_profile_or_repeat_prose(self):
+        spec = {"azimuth":"right", "elevation":"low", "shot_size":"full"}
+        tags = {"positive_prompt": "1girl, right side view, right profile view, looking at viewer, low angle, from below, full body, (blue hair, pink tips:1.2), lighting from below",
+                "negative_prompt": "blurry"}
+        revised = camera.apply_pair(tags, spec, "tags")
+        expected = "1girl, view from subject's right side, looking at viewer, from below, full body, (blue hair, pink tips:1.2), lighting from below"
+        self.assertEqual(revised["positive_prompt"], expected)
+        self.assertEqual(camera.apply_pair(revised, spec, "tags"), revised)
+        self.assertEqual(revised["negative_prompt"], tags["negative_prompt"])
+        natural = {"positive_prompt": "A girl turns her head toward the viewer. The scene captures her full body including her feet from a low angle, viewed from her right side. View the subject from their right side. Look up at the subject from a low angle. Frame the entire body, including feet.",
+                   "negative_prompt": ""}
+        cleaned = camera.apply_pair(natural, spec, "natural")
+        self.assertEqual(cleaned["positive_prompt"],
+                         "A girl turns her head toward the viewer. The scene captures her full body including her feet from a low angle, viewed from her right side.")
+        self.assertEqual(camera.apply_pair(cleaned, spec, "natural"), cleaned)
+        self.assertEqual(camera.remove_superseded({"positive_prompt": "girl, right profile view, looking at viewer"},
+                                                  {"azimuth":"right"}, {"azimuth":"left"}, "tags")["positive_prompt"],
+                         "girl, looking at viewer")
+        # Lighting, weighted prompt segments, and unrelated framing stay intact.
+        raw = {"positive_prompt": 'A girl is lit from below. She raises her right hand.', "negative_prompt": ""}
+        self.assertIn("Look up at the subject from a low angle.", camera.apply_pair(raw, {"elevation":"low"}, "natural")["positive_prompt"])
+
     def test_projection_changes_by_camera_and_all_presets_are_clipped(self):
         base = camera_preview.segments({}, 320, 420)
         self.assertTrue(base)
