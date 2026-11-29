@@ -1,6 +1,6 @@
 # Comfy Orchestrator（asobiba / main）
 
-用意済みの **ComfyUIワークフロー**を自然文から実行する、Windows向けローカルGUIです。LLMの解釈には **LM Studio** を標準採用し、追加のOllama導入は不要です。Python 3.11+ と標準ライブラリだけで動きます（Tkinterは通常のWindows版Pythonに同梱）。
+用意済みの **ComfyUIワークフロー**を自然文から実行する、Windows向けローカルGUIです。LLMの解釈には **LM Studio** を標準採用し、追加のOllama導入は不要です。Python 3.11+（Tkinterは通常のWindows版Pythonに同梱）が必要です。追加Python依存は標準ランチャーが起動時に確認・導入します。
 
 ## まずGUIを起動する
 
@@ -10,7 +10,7 @@
 
    ```powershell
    cd M:\asobiba\comfy-orchestrator
-   python -m comfy_orchestrator.gui
+   python -m comfy_orchestrator.launcher
    ```
 
 4. GUIの **「モデルを更新」** からLM Studioにインストール済みのモデルを選ぶ。
@@ -19,6 +19,14 @@
 7. 問題なければ **「画像生成を開始」** でComfyUIに投げる。
 
 ウィンドウの右側に生成結果をプレビューし、画像は `comfy-orchestrator/outputs/` へ保存します（Git管理外）。日本語入力に対応しています。
+
+### 起動時の依存確認
+
+`run_gui.bat`（または `python -m comfy_orchestrator.launcher`）は実際にGUIを起動する同じPythonを使い、TOON・JSON Schema・Pillow・TkDnD・python-vlcのバージョンと利用可否を確認します。不足・不適合のPython依存だけをpipで自動導入し、導入済みならダウンロードしません。導入後に再確認し、別プロセスでGUIを起動します。
+
+ネットワーク障害や導入失敗時は利用できない機能をログに出し、GUI自体は起動します。JSON/TOONの設定は勝手に変更しません。FFmpeg/FFprobe、VLC本体の有無も確認しますが、OSアプリ・ComfyUIノード・モデルの自動インストールは行いません。
+
+`run_gui.bat --check-only` は確認のみ、`run_gui.bat --prepare-only` はPython依存の準備のみ、`run_gui.bat --no-install` はダウンロードなしでGUIを起動します。直接 `python -m comfy_orchestrator.gui` は依存準備を省略する開発用入口です。
 
 ### 画面で調整できる項目
 
@@ -91,13 +99,7 @@ GUIの生成設定に **「T2Iプロンプト」** を追加しました。WAI-I
 
 **D&Dによる画像追加（Windows）:** エクスプローラーで複数の画像ファイルを選択し、メイン画面の **「キャラ参照」欄**、またはキャラ編集画面の**画像一覧**へまとめてドラッグ＆ドロップできます。メイン画面へ落とすと編集画面が開き、確定前の画像一覧に追加されます。空白や日本語を含むファイルパスに対応し、重複した画像は追加しません。対応していないファイル形式、存在しないファイル、上限4枚を超える一括追加はエラーとして拒否し、元の一覧はそのまま残します。画像を入れ替えた場合は以前の特徴抽出結果を破棄し、再抽出・再確定が必要です。
 
-D&Dは追加の軽量Tk拡張 `tkinterdnd2`（`tkdnd`同梱）が必要です。GUIを起動する**同じPython**へ1回だけインストールしてください。
-
-```powershell
-py -3 -m pip install tkinterdnd2
-```
-
-`run_gui.bat` が `py -3` を使用できない環境では、代わりに `python -m pip install tkinterdnd2` を利用します。インストール後はGUIを再起動してください。未導入・ロード失敗の場合もGUIは起動し、従来の「追加...」ボタンで画像を選択できます。D&Dの対象は**キャラ参照一覧のみ**です。構図・I2I・ポーズ画像の入力欄は従来どおりファイル選択を使用します。
+D&Dは追加の軽量Tk拡張 `tkinterdnd2`（`tkdnd`同梱）が必要です。標準ランチャーがGUIと同じPythonへ自動導入します。未導入・ロード失敗の場合もGUIは起動し、従来の「追加...」ボタンで画像を選択できます。D&Dの対象は**キャラ参照一覧のみ**です。構図・I2I・ポーズ画像の入力欄は従来どおりファイル選択を使用します。
 
 1. 画像対応モデルをLM Studioで選び、**「LLMで共通特徴を抽出」**を押します。画像を1枚ずつ観察したあと、観察文を突き合わせます。画像自体はまとめて送信せず、最後の統合はテキストだけで行います。
 2. **「キャラの核（抽象的な特徴の仮説）」** と **具体的な共通特徴・部分一致・差分・不明点**を分けて表示します。顔の造形や目元、髪のシルエット、デザインの形状的傾向など、画風・衣装・角度が違っても残り得る特徴を、根拠画像と反証画像、LLM推定の確信度付きで示します。これは厳密な積集合ではありません。
@@ -184,7 +186,7 @@ GUI右側に **「今回の結果」** と **「生成履歴」** のタブが�
 
 保存先は `comfy-orchestrator/data/history.sqlite3`、I2I参照元のバックアップは `data/references/`、出力画像は `outputs/`。どれもGit管理外です。履歴の非表示・復元に対応します。ファイルの物理削除機能はありません。アプリは個人利用のローカル履歴として扱い、クラウドへの同期は行いません。
 
-**表示形式:** 標準のTkinterでPNGを比較できます。JPEG/WebPの元画像を比較する場合や滑らかな任意倍率の拡大縮小には、任意で `python -m pip install Pillow` を実行してください。PillowはGUI起動や画像生成には必須ではありません。
+**表示形式:** 標準のTkinterでPNGを比較できます。JPEG/WebPの元画像を比較する場合や滑らかな任意倍率の拡大縮小にはPillowが必要です。標準ランチャーが自動導入します。Pillowは基本的なGUI起動や画像生成には必須ではありません。
 
 ## 画像からI2I・部分修正・ポーズ参照（追加機能）
 
@@ -206,11 +208,7 @@ GUI右側に **「今回の結果」** と **「生成履歴」** のタブが�
 
 一般SDXL向けの部分修正では、元画像を通常の `VAEEncode` で潜在表現へ変換し、`SetLatentNoiseMask` で修正範囲を指定します。従来の `VAEEncodeForInpaint` はマスク内をグレーにしてからエンコードするため、低Denoiseでグレーが残る可能性があり、使用を取りやめました。生成用マスクだけを `GrowMask` で4px拡張し、最後の `ImageCompositeMasked` には元のマスクを渡して**マスク外の画素を元画像で保護**します。すべてComfyUI標準ノードで、操作方法・Denoise設定・追加モデルは変更不要です。元の形を維持する修正は0.3〜0.6、大きな描き直しは0.7〜1.0が目安です。小領域・境界の品質や大幅な置換を保証するものではありません。既存の部分修正履歴の再生成も修正後のグラフを利用するため、同じSeed・プロンプト・設定でも旧グラフと同一の出力にはなりません。すでに生成済みの画像・マスク・履歴データは変更しません。
 
-**必要な追加Pythonパッケージ**：GUIのマスク描画のみ `Pillow` が必要です。通常のT2I/I2Iには不要。GUIを起動するPythonに次を実行：
-
-```powershell
-python -m pip install Pillow
-```
+**必要な追加Pythonパッケージ**：GUIのマスク描画には `Pillow` が必要です。標準ランチャーで自動導入します。通常のT2I/I2Iには不要です。
 
 ### 構図認識の二段階処理（画像対応VLM）
 
@@ -463,10 +461,9 @@ ComfyUI ManagerからComfyUI-ClipProj 0.1.13以降を導入・再起動し、以
 
 ```powershell
 winget install --id VideoLAN.VLC -e
-python -m pip install "python-vlc>=3.0.21203,<4"
 ```
 
-VLCとGUIを実行するPythonは同じビット数（通常64bit）にしてください。Windows以外の内蔵再生は未対応です。run_gui.bat は PATH 上の python を優先し、Python 3.11+ とTkinterが使えない場合に py -3 へフォールバックします。選択したPythonのパスを表示し、その環境に python-vlc がなければ導入するか確認します。Yを選んだ場合のみ同じインタプリタのpipで導入し、Nまたは導入失敗でもGUIを起動します。直接 python -m で起動する場合は同じ python -m pip で導入してください。ネイティブのVLC本体は別途必要です。
+VLCとGUIを実行するPythonは同じビット数（通常64bit）にしてください。Windows以外の内蔵再生は未対応です。run_gui.bat は PATH 上の python を優先し、Python 3.11+ とTkinterが使えない場合に py -3 へフォールバックします。選択したPythonのパスを表示し、python-vlc等の不足Python依存を同じインタプリタのpipで自動導入します。導入失敗でもGUIを起動します。ネイティブのVLC本体は別途必要で、ランチャーは利用可否のみ確認します。
 
 ### HunyuanVideo 1.5 480p Step Distilled（FP8）
 

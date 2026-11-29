@@ -37,7 +37,7 @@ def prepare(schema):
         module = import_module("jsonschema")
     except ImportError as exc:
         raise OrchestratorError(
-            'TOON出力にはGUIと同じPython環境で python -m pip install "jsonschema>=4.23,<5" が必要です'
+            'TOON出力にはGUIと同じPython環境で python -m pip install "jsonschema>=4.23,<5" が必要です。run_gui.bat で起動すると自動導入します。'
         ) from exc
     cls = module.Draft202012Validator
     try:

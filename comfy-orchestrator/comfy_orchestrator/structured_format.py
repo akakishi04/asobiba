@@ -33,7 +33,7 @@ def _toon():
     except ImportError as exc:
         raise OrchestratorError(
             "TOON形式にはGUIと同じPython環境で python -m pip install toon-format==" + TOON_VERSION
-            + " が必要です。設定からJSONに戻すこともできます。"
+            + " が必要です。run_gui.bat で起動すると自動導入します。設定からJSONに戻すこともできます。"
         ) from exc
 
 

@@ -1,6 +1,6 @@
 # LLM構造化出力（JSON / TOON）
 
-設定の「LLM構造化入力」と「出力形式」は独立。config.json の llm.structured_output_format = json | toon。従来の設定の既定値は json（後方互換と比較検証）。TOON出力を使用する場合は、GUIを起動するPythonで次を導入する。
+設定の「LLM構造化入力」と「出力形式」は独立。config.json の llm.structured_output_format = json | toon。従来の設定の既定値は json（後方互換と比較検証）。標準ランチャー（run_gui.bat）が起動時にGUIと同じPython環境へ次の依存を自動導入する。直接GUIモジュールを起動する開発環境では手動導入も可能。
 
 ```powershell
 python -m pip install toon-format==1.2.0 "jsonschema>=4.23,<5"

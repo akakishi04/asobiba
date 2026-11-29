@@ -2,7 +2,7 @@
 
 設定 > LLM構造化入力から JSON（従来）/ Compact JSON / TOON を選択する。
 既存設定・新規設定とも既定値は json とし、選択は config.json の llm.structured_input_format へ保存する。
-TOONはGUIと同じPython環境で `python -m pip install toon-format==1.2.0` が必要。任意依存なのでJSONでは不要。未導入のままTOONを使うと明示的なエラーになり、暗黙のJSONフォールバックはしない。
+TOONは `toon-format==1.2.0` が必要。標準ランチャー（run_gui.bat）がGUIと同じPython環境に自動導入する。任意依存なのでJSONでは不要。未導入のままTOONを使うと明示的なエラーになり、暗黙のJSONフォールバックはしない。
 
 - 通常の静止画解釈のワークフローカタログ・構図観察結果、画像調整の修正計画、画角修正、プロンプト形式変換、対応する単発静止画プロンプト再生成、キャラ特徴統合とキャラ説明修正に適用する。
 - 個別の画像観察、画像バイナリ、HTTPリクエスト全体、JSON Schema、応答JSON、ComfyUIグラフ、履歴の保存形式は変更しない。動画/H3の入力と単純翻訳は従来どおり。出力検証や既存の最大1回の形式再試行も維持する。現在は独立したTOON出力設定もある（[仕様](structured-output-format.md)）。
