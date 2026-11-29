@@ -13,6 +13,7 @@ from .parameters import OrchestratorError, PARAMS, check_param
 from .model_profiles import (ANIMA_ID, NETA_BASE, anima_model_name, anima_models,
                              QWEN21_ID, QWEN21_EDIT_ID, QWEN21_IDS, QWEN21_BASE)
 from .model_registry import parse_image_key, model_filename, installed_registrations
+from . import image_loras
 from .h3 import H3_MODELS, h3_ref2va_model_key, h3_hybrid_model_key
 
 
@@ -74,6 +75,13 @@ def sdxl_checkpoint_kind(name: str) -> str | None:
 
 
 def split_checkpoint_option(parameters: dict, workflow_ids) -> tuple[dict, dict]:
+    """Split all host-owned still-image model options from actual graph bindings."""
+    clean, loras = image_loras.split_options(parameters, workflow_ids)
+    clean, checkpoint = _split_checkpoint_model(clean, workflow_ids)
+    return clean, {**checkpoint, **loras}
+
+
+def _split_checkpoint_model(parameters: dict, workflow_ids) -> tuple[dict, dict]:
     """Model filenames are host-owned, not an LLM parameter."""
     inputs = dict(parameters)
     if "checkpoint_model" not in inputs:
@@ -96,6 +104,12 @@ def split_checkpoint_option(parameters: dict, workflow_ids) -> tuple[dict, dict]
 
 
 def prepare_checkpoint_workflow(template: dict, options: dict) -> dict:
+    graph = _prepare_checkpoint_model(template, {k: v for k, v in options.items()
+                                                 if k == "checkpoint_model"})
+    return image_loras.prepare_graph(graph, options.get(image_loras.KEY, []))
+
+
+def _prepare_checkpoint_model(template: dict, options: dict) -> dict:
     if not options:
         return template
     graph = copy.deepcopy(template)

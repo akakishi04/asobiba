@@ -21,7 +21,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-from . import core, output_collection, camera_spec
+from . import core, output_collection, camera_spec, image_loras
+from .lora_ui import choose_loras
 from .generation_controller import GenerationController, record_history, active_aux_inputs
 from .generation_runtime import preflight_long
 from .model_runtime import release_comfy_before_llm, memory_stats
@@ -288,6 +289,7 @@ class Application:
         self.anima_model = tk.StringVar(value=options.get("anima_model", ANIMA_BASE))
         self.qwen_model = tk.StringVar(value=options.get("qwen_model", ""))
         self.qwen21_model = tk.StringVar(value=options.get("qwen21_model", ""))
+        self.lora_stacks = image_loras.normalize_stacks(options.get("lora_stacks", {}))
         self.qwen_steps = tk.StringVar(value=str(options.get("qwen_steps", 50)))
         self.qwen_cfg = tk.StringVar(value=str(options.get("qwen_cfg", 4)))
         self.qwen_fixed_steps = tk.StringVar(value="4")
@@ -525,6 +527,8 @@ class Application:
         self.form_window = self.generation_view.form_window
         self.prompt_title = self.generation_view.prompt_title
         self.camera_button = self.generation_view.camera_button
+        self.lora_button = ttk.Button(self.camera_button.master, text="LoRA…", command=self._edit_loras,
+                                      style="Compact.TButton")
         self.prompt = self.generation_view.prompt
         self.reference_row = self.generation_view.reference_row
         self.mask_row = self.generation_view.mask_row
@@ -1300,6 +1304,9 @@ class Application:
             self.anima_model.set(entry.parameters.get("checkpoint_model", ANIMA_BASE))
         if entry.workflow_id in QWEN21_IDS and hasattr(self, "qwen21_model"):
             self.qwen21_model.set(entry.parameters.get("checkpoint_model", ""))
+        family = image_loras.family_for(entry.workflow_id)
+        if family is not None and hasattr(self, "lora_stacks"):
+            self.lora_stacks[family] = image_loras.normalize_stack(entry.parameters.get(image_loras.KEY, []), family)
         if entry.workflow_id in core.QWEN_IDS and hasattr(self, "qwen_steps"):
             if entry.workflow_id == core.QWEN_T2I_ID:
                 if hasattr(self, "qwen_model"):
@@ -1418,7 +1425,43 @@ class Application:
         except (ValueError, OSError, tk.TclError) as exc:
             messagebox.showerror("画像比較", str(exc))
 
+    def _lora_inventory(self):
+        return (getattr(self, "generation_inventory", None) or {}).get("LoraLoader", ())
+
+    def _choose_loras(self, parent, family, current):
+        return choose_loras(parent, family, current, self._lora_inventory())
+
+    def _sync_lora_button(self):
+        button = getattr(self, "lora_button", None)
+        if button is None:
+            return
+        family = image_loras.family_for(self._active_workflow())
+        if family is None:
+            if button.winfo_manager():
+                button.pack_forget()
+            return
+        if not button.winfo_manager():
+            button.pack(side="left", padx=(6, 0))
+        count = len(self.lora_stacks.get(family, []))
+        text = f"LoRA ({count})…" if count else "LoRA…"
+        state = "disabled" if self.working else "normal"
+        if str(button.cget("text")) != text or str(button.cget("state")) != state:
+            button.configure(text=text, state=state)
+
+    def _edit_loras(self):
+        family = image_loras.family_for(self._active_workflow())
+        if self.working or self.character_analysis_running or family is None:
+            return
+        try:
+            result = self._choose_loras(self.root, family, self.lora_stacks.get(family, []))
+            if result is not None:
+                self.lora_stacks[family] = result
+                self._sync_lora_button()
+        except (ValueError, core.OrchestratorError) as exc:
+            messagebox.showerror("LoRA設定", str(exc), parent=self.root)
+
     def _sync_camera_button(self):
+        self._sync_lora_button()
         button = getattr(self, "camera_button", None)
         if button is None:
             return
@@ -1660,6 +1703,8 @@ class Application:
                 config["ui"]["h3_cut_frames"] = list(self._custom_cut_frames)
         if hasattr(self, "camera_spec"):
             config["ui"][camera_spec.KEY] = camera_spec.normalize(self.camera_spec)
+        if hasattr(self, "lora_stacks"):
+            config["ui"]["lora_stacks"] = image_loras.normalize_stacks(self.lora_stacks)
         if hasattr(self, "use_prompt_cache"):
             config["ui"]["use_prompt_cache"] = self.use_prompt_cache.get()
         config["ui"]["seed"] = self.seed.get().strip()
@@ -1997,6 +2042,7 @@ class Application:
                 on_cancel=self._request_cancel, status=self.status,
                 registrations=getattr(self, "_registered_models", ()),
                 reasoning_variable=getattr(self, "image_reasoning", None),
+                choose_loras=self._choose_loras,
             )
             self.adjust_window.set_busy(True, own_task=True)
             self.status.set("画像調整")
@@ -2237,7 +2283,13 @@ class Application:
         settings["base_url"] = self.comfy_url.get().strip()
         def task():
             try:
-                inventory = core.ComfyUI(settings).list_generation_models()
+                client = core.ComfyUI(settings)
+                inventory = client.list_generation_models()
+                try:
+                    inventory["LoraLoader"] = client.list_loras()
+                except Exception as exc:
+                    inventory["LoraLoader"] = ()
+                    self.messages.put(("progress", "ComfyUI: LoRA一覧を取得できません: " + str(exc)))
                 self.messages.put(("generation_models", (settings["base_url"], inventory)))
             except Exception as exc:
                 self.messages.put(("generation_models_error", str(exc)))
@@ -2490,6 +2542,10 @@ class Application:
                 core.split_checkpoint_option(overrides, {selected})
                 if self._sdxl_turbo_active():
                     overrides.update(steps=4, cfg=1)
+            family = image_loras.family_for(selected)
+            if family is not None and getattr(self, "lora_stacks", {}).get(family):
+                overrides[image_loras.KEY] = image_loras.normalize_stack(self.lora_stacks[family], family)
+                core.split_checkpoint_option(overrides, {selected})
             if selected in camera_spec.IDS and getattr(self, "camera_spec", {}):
                 overrides[camera_spec.KEY] = camera_spec.normalize(self.camera_spec)
         except (ValueError, core.OrchestratorError) as exc:

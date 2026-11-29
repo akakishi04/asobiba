@@ -10,7 +10,7 @@ from .generation_form import WORKFLOW_NAMES
 from .ime_font import install_native_ime_font
 from .parameters import OrchestratorError
 from .single_prompt import LABELS
-from . import image_prompts, camera_spec
+from . import image_prompts, camera_spec, image_loras
 from .camera_ui import choose_camera
 from .prompt_viewer import show_image_prompt_formats
 from .prompt_inference import IMAGE_REASONING_LABELS
@@ -28,7 +28,7 @@ FIELD_LABELS = {"width": "幅", "height": "高さ", "steps": "Steps", "cfg": "CF
 
 class ImageAdjustWindow(tk.Toplevel):
     def __init__(self, parent, draft, cache, models, *, on_action, on_close, on_cancel, status,
-                 registrations=(), reasoning_variable=None):
+                 registrations=(), reasoning_variable=None, choose_loras=None):
         super().__init__(parent)
         self.title("画像調整 | Asobiba")
         self.geometry("1260x760")
@@ -38,6 +38,7 @@ class ImageAdjustWindow(tk.Toplevel):
         self.models = tuple(models)
         self.registrations = tuple(registrations)
         self.on_action, self.on_close = on_action, on_close
+        self.choose_loras = choose_loras
         self.busy = False
         self.own_task = False
         self.editors, self.numeric, self.numeric_widgets = {}, {}, {}
@@ -110,6 +111,10 @@ class ImageAdjustWindow(tk.Toplevel):
         self.workflow_title.pack(side="left", fill="x", expand=True)
         self.camera_button = ttk.Button(self.workflow_header, text="画角…", command=self._edit_camera,
                                         style="Compact.TButton")
+        self.lora_button = ttk.Button(self.workflow_header, text="LoRA…", command=self._edit_loras,
+                                      style="Compact.TButton")
+        if self.choose_loras is not None:
+            self.lora_button.pack(side="right", padx=(6, 0), before=self.workflow_title)
         # The same concrete model list as the main image picker. Keep it
         # visible when changing prompts, not behind a separate family selector.
         self.model_choices = {}
@@ -446,6 +451,9 @@ class ImageAdjustWindow(tk.Toplevel):
 
     def set_busy(self, busy, *, own_task=False):
         self.busy, self.own_task = busy, own_task
+        count = len(self.draft.parameters.get(image_loras.KEY, []))
+        self.lora_button.configure(text=f"LoRA ({count})…" if count else "LoRA…",
+                                   state="disabled" if busy or image_loras.family_for(self.draft.workflow_id) is None else "normal")
         state = "disabled" if busy else "normal"
         for widget in (*self.editors.values(), self.generate_button, self.close_button, self.seed_box,
                        self.translate_button, self.rewrite_button, self.revert_button, self.instruction,
@@ -541,6 +549,21 @@ class ImageAdjustWindow(tk.Toplevel):
                 self.on_action(operation)
         except (OrchestratorError, OSError, ValueError) as exc:
             messagebox.showwarning("画像調整", str(exc), parent=self)
+
+    def _edit_loras(self):
+        if self.busy or self.choose_loras is None:
+            return
+        family = image_loras.family_for(self.draft.workflow_id)
+        if family is None:
+            return
+        try:
+            self._read()
+            result = self.choose_loras(self, family, self.draft.parameters.get(image_loras.KEY, []))
+            if result is not None:
+                self.draft.set_loras(result)
+                self.reload()
+        except (ValueError, OSError, OrchestratorError) as exc:
+            messagebox.showwarning("LoRA設定", str(exc), parent=self)
 
     def _edit_camera(self):
         if self.busy or self.draft.workflow_id not in camera_spec.IDS:

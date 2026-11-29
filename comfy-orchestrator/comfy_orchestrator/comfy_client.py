@@ -139,11 +139,21 @@ class ComfyUI:
                 raise OrchestratorError(f"モデル一覧を取得できません: {class_type}") from exc
         return inventory
 
+    def list_loras(self) -> tuple[str, ...]:
+        """Query standard loader choices, without reading or loading any weights."""
+        from .model_registry import safe_filename
+        kind = "LoraLoader"
+        info = http_api.http_json(self.base, "/object_info/" + kind, timeout=min(self.timeout, 12))
+        try:
+            return tuple(name for name in combo_choices(info[kind], "lora_name") if safe_filename(name))
+        except (KeyError, IndexError, TypeError) as exc:
+            raise OrchestratorError("LoRA一覧を取得できません") from exc
+
     def ensure_video_dependencies(self, workflow: dict) -> None:
         """Check generation nodes and model choices before starting inference."""
         loaders = {
             "UNETLoader": "unet_name", "CLIPLoader": "clip_name",
-            "VAELoader": "vae_name", "LoraLoaderModelOnly": "lora_name",
+            "VAELoader": "vae_name", "LoraLoaderModelOnly": "lora_name", "LoraLoader": "lora_name",
             "ClipProjApply": "projection",
             "UnetLoaderGGUF": "unet_name",
             "CheckpointLoaderSimple": "ckpt_name",

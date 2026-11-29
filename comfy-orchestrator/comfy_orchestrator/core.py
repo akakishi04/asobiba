@@ -402,8 +402,11 @@ def execute(
              + f" / {params['steps']} Steps"
              + (f" / Text encoder={h3_options['h3_encoder_device']}" if "h3_encoder_device" in h3_options else "")
              + (f" / TE model={H3_ENCODER_LABELS[h3_options['h3_encoder_model']]}" if "h3_encoder_model" in h3_options else ""))
-    if checkpoint_options:
+    if "checkpoint_model" in checkpoint_options:
         note("画像モデル: " + model_filename(checkpoint_options["checkpoint_model"]))
+    if checkpoint_options.get("loras"):
+        note("LoRA: " + " / ".join(f"{row['filename']} ({row['strength_model']:g}, CLIP {row['strength_clip']:g})"
+                                  for row in checkpoint_options["loras"]))
     saved_params = {**params, **h3_options, **checkpoint_options}
     if camera:
         saved_params[camera_spec.KEY] = camera

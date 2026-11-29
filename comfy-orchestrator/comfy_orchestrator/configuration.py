@@ -5,7 +5,7 @@ import json
 import urllib.parse
 from pathlib import Path
 
-from . import h3_prompt, camera_spec
+from . import h3_prompt, camera_spec, image_loras
 from .parameters import OrchestratorError, PARAMS, check_param
 from .workflow_registry import ALLOWED_KINDS, IMAGE_INPUTS, load_workflow
 
@@ -84,6 +84,7 @@ def load_config(path: Path) -> dict:
             raise OrchestratorError("llm.send_reference_to_llm は真偽値です")
     if isinstance(config.get("ui"), dict):
         camera_spec.normalize(config["ui"].get(camera_spec.KEY))
+        image_loras.normalize_stacks(config["ui"].get("lora_stacks", {}))
     for key, item in config["workflows"].items():
         if not isinstance(key, str) or not key or not isinstance(item, dict):
             raise OrchestratorError("workflows の各項目に識別子とオブジェクトが必要です")

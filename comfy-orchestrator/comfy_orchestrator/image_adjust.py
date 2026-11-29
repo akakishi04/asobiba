@@ -11,7 +11,7 @@ from .input_snapshot import copy_frozen_asset
 from .adjustment_history import AdjustmentHistory, AdjustmentState
 from .adjustment_diagnostics import AdjustmentDiagnostics, image_identity
 from .jobs import JobCancellationRequested
-from . import image_prompts, camera_spec
+from . import image_prompts, camera_spec, image_loras
 from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL, QWEN21_ID,
                              ImageModelChoice, defaults_for)
 from .model_registry import model_display
@@ -283,7 +283,8 @@ class ImageAdjustDraft(SinglePromptDraft):
         choice = ImageModelChoice("", target, checkpoint)
         params = {**defaults_for(workflows, choice, registrations=registrations),
                   **bundle["prompts"]["tags"], **dimensions,
-                  "seed": clean["seed"], "checkpoint_model": checkpoint}
+                  "seed": clean["seed"], "checkpoint_model": checkpoint,
+                  **image_loras.retain_compatible(clean, target, progress=self.controller.note)}
         if self.workflow_id in SDXL_WORKFLOW_IDS and checkpoint == model_selection_filename(self.workflow_id, clean):
             for key in ("steps", "cfg"):
                 params[key] = clean[key]
@@ -390,7 +391,8 @@ class ImageAdjustDraft(SinglePromptDraft):
         choice = ImageModelChoice("", target, checkpoint)
         defaults = defaults_for(workflows, choice, turbo=sdxl_checkpoint_kind(checkpoint) == "turbo",
                                 registrations=registrations)
-        params = {**defaults, **bundle["prompts"][target_format]}
+        params = {**defaults, **bundle["prompts"][target_format],
+                  **image_loras.retain_compatible(clean, target, progress=self.controller.note)}
         if checkpoint:
             params["checkpoint_model"] = checkpoint
         for key in ("width", "height", "seed"):
@@ -429,6 +431,20 @@ class ImageAdjustDraft(SinglePromptDraft):
         validated = _validated(self.controller.config["workflows"], self.workflow_id, params, self.assets)
         check_cancel(self.controller.cancel_event)
         self.parameters = validated
+
+    def set_loras(self, stack):
+        if self._closed:
+            raise OrchestratorError("画像調整を閉じています")
+        family = image_loras.family_for(self.workflow_id)
+        checked = image_loras.normalize_stack(stack, family)
+        params = dict(self.parameters)
+        if checked:
+            params[image_loras.KEY] = checked
+        else:
+            params.pop(image_loras.KEY, None)
+        self.parameters = _validated(self.controller.config["workflows"], self.workflow_id,
+                                     params, self.assets)
+        self.record_state("LoRA設定")
 
     def apply_edits(self, prompts, numeric, checkpoint=None):
         """Validate the entire form before publishing anything."""
@@ -542,7 +558,7 @@ class ImageAdjustDraft(SinglePromptDraft):
         workflows = self.controller.config["workflows"]
         binds = workflows[I2I]["bindings"]
         params = {key: value for key, value in self.parameters.items()
-                  if (key in binds and key not in IMAGE_INPUTS) or key in ("checkpoint_model", image_prompts.KEY)}
+                  if (key in binds and key not in IMAGE_INPUTS) or key in ("checkpoint_model", image_prompts.KEY, image_loras.KEY)}
         assets = {"image": self.base_image, "mask_image": None,
                   "pose_image": None, "composition_image": None}
         validated = _validated(workflows, I2I, params, assets)

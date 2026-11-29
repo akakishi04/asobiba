@@ -125,6 +125,22 @@ class ImageAdjustmentTests(unittest.TestCase):
         self.assertTrue(any("診断ログの保存に失敗" in str(call)
                             for call in self.controller.note.call_args_list))
 
+    def test_lora_settings_follow_undo_and_compatible_routes(self):
+        draft = self.draft()
+        stack = [{"family": "sdxl", "filename": "style.safetensors",
+                  "strength_model": 0.8, "strength_clip": 0.2}]
+        draft.set_loras(stack)
+        self.assertEqual(draft.parameters["loras"], stack)
+        draft.move_revision(0)
+        self.assertNotIn("loras", draft.parameters)
+        draft.move_revision(1)
+        self.assertEqual(draft.parameters["loras"], stack)
+        draft.use_base_as_input()
+        self.assertEqual(draft.parameters["loras"], stack)
+        self.controller.generate_prepared.return_value = self.completed(draft)
+        draft.generate_variant()
+        self.assertEqual(self.controller.generate_prepared.call_args.args[2]["loras"], stack)
+
     def test_initial_inputs_are_frozen_and_workflow_is_not_changed(self):
         source = self.root / "source.png"
         source.write_bytes(b"source")

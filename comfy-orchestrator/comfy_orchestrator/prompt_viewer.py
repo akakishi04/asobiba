@@ -101,6 +101,10 @@ def show_prompt_details(parent, details: dict, *, from_history: bool, copy_text,
         )
         if details.get(key) is not None
     ]
+    if isinstance(details.get("loras"), list) and details["loras"]:
+        values.append("LoRA: " + " / ".join(
+            f"{row.get('filename', '?')} (Model {row.get('strength_model', '?')}, CLIP {row.get('strength_clip', '?')})"
+            for row in details["loras"] if isinstance(row, dict)))
     if details.get(camera_spec.KEY):
         try:
             values.append("画角: " + camera_spec.summary(details[camera_spec.KEY]))

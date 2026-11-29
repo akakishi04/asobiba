@@ -47,6 +47,7 @@ def history_prompt_details(entry: HistoryEntry | None) -> dict | None:
         **({IMAGE_PROMPT_BUNDLE: copy.deepcopy(entry.parameters[IMAGE_PROMPT_BUNDLE])}
            if IMAGE_PROMPT_BUNDLE in entry.parameters else {}),
         **({CAMERA_KEY: copy.deepcopy(entry.parameters[CAMERA_KEY])} if CAMERA_KEY in entry.parameters else {}),
+        **({"loras": copy.deepcopy(entry.parameters["loras"])} if "loras" in entry.parameters else {}),
         "seed": entry.parameters.get("seed"),
         "steps": entry.parameters.get("steps"),
         "cfg": entry.parameters.get("cfg"),
