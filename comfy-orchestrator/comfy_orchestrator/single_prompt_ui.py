@@ -8,7 +8,7 @@ from .ime_font import install_native_ime_font
 from .parameters import OrchestratorError
 from .single_prompt import LABELS
 from . import image_prompts
-from .model_profiles import ANIMA_ID
+from .model_profiles import ANIMA_ID, NETA_ID
 from .prompt_viewer import show_image_prompt_formats
 from .prompt_inference import IMAGE_REASONING_LABELS
 
@@ -111,8 +111,10 @@ class SinglePromptWindow(tk.Toplevel):
 
     def _update_prompt_labels(self):
         mixed = image_prompts.is_mixed(self.draft.parameters)
+        suffix = ("（タグ編集・混合生成）" if mixed else
+                  "（タグ編集・専用接頭辞）" if self.draft.workflow_id == NETA_ID else "")
         for key, label in self.prompt_labels.items():
-            label.configure(text=LABELS[key] + ("（タグ編集・混合生成）" if mixed else ""))
+            label.configure(text=LABELS[key] + suffix)
 
     def _show_formats(self):
         try:

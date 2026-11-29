@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .parameters import OrchestratorError, PARAMS, check_param
 from . import image_prompts, camera_spec
-from .model_profiles import NETA_ID, T2I_ONLY
+from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY
 from .model_registry import model_filename
 from .jobs import (JobJournal, JobCancellationRequested, JobExecutionFailed,
                    JobSubmissionRejected, run_job)

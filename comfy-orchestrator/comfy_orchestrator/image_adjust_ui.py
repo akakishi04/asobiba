@@ -266,8 +266,9 @@ class ImageAdjustWindow(tk.Toplevel):
         self.workflow_label.set("次の生成: " + WORKFLOW_NAMES.get(self.draft.workflow_id, self.draft.workflow_id)
                                 + (" · 混合" if mixed else ""))
         self._sync_camera_button()
+        composed = image_prompts.is_host_composed(self.draft.parameters)
         for key, label in self.prompt_labels.items():
-            label.configure(text=LABELS[key] + ("（タグ編集）" if mixed else ""))
+            label.configure(text=LABELS[key] + ("（タグ編集）" if composed else ""))
 
     def _sync_camera_button(self):
         supported = self.draft.workflow_id in camera_spec.IDS

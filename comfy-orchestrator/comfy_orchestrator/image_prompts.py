@@ -207,7 +207,8 @@ def bind_bundle(workflow_id, parameters, alternate, instructions=()):
 def is_mixed(parameters):
     bundle = parameters.get(KEY)
     return isinstance(bundle, dict) and (bundle.get("version") == MIXED_VERSION or
-            (bundle.get("version") == NETA_VERSION and "natural" in bundle.get("prompts", {})))
+            (bundle.get("version") == NETA_VERSION and isinstance(bundle.get("prompts"), dict)
+             and "natural" in bundle["prompts"]))
 
 
 def is_host_composed(parameters):
@@ -226,6 +227,8 @@ def editor_pair(parameters, workflow_id):
 def split_saved(parameters, workflow_id):
     clean = dict(parameters)
     if KEY not in clean:
+        if workflow_id == NETA_ID:
+            raise OrchestratorError("Neta Luminaの実行用プロンプトには専用の保存形式が必要です")
         return clean, None
     bundle = clean.pop(KEY)
     fmt = prompt_format(workflow_id)
@@ -247,6 +250,8 @@ def split_saved(parameters, workflow_id):
         raise OrchestratorError("Anima混合プロンプトには両形式が必要です")
     checked_bundle = {"version": bundle["version"], "active_format": fmt, "prompts": checked,
                       "instructions": list(instructions)}
+    if bundle["version"] == NETA_VERSION and any(_without_neta_header(value) != value for value in checked.values()):
+        raise OrchestratorError("Neta Luminaの単独プロンプトに専用接頭辞が混入しています")
     if execution_pair(checked_bundle) != active_pair(clean):
         raise OrchestratorError("保存された画像プロンプトと実行用プロンプトが一致しません")
     return clean, checked_bundle
