@@ -5,7 +5,7 @@ These functions depend on configuration and values, not the Tk event loop.
 from __future__ import annotations
 
 from .parameters import OrchestratorError, check_param
-from .model_profiles import ANIMA_ID, T2I_ONLY
+from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY
 from .workflow_registry import (
     compatible_workflows,
     VIDEO_KINDS,
@@ -135,6 +135,7 @@ WORKFLOW_NAMES = {
     WAN_I2V_ID: "動画生成 · Wan 2.2",
     HUNYUAN_I2V_ID: "動画生成 · Hunyuan 1.5 (480p)",
     ANIMA_ID: "画像生成 · Anima",
+    NETA_ID: "画像生成 · Neta Lumina",
     QWEN_T2I_ID: "画像生成 · Qwen-Image 2512",
     QWEN_LIGHTNING_ID: "画像生成 · Qwen-Image 2512 (4 Steps)",
 }
@@ -211,7 +212,7 @@ def parameter_visibility(config: dict, workflow_id: str | None, custom_size: boo
         "seed": "seed" in bindings,
         "denoise": "denoise" in bindings,
         "strength": "control_strength" in bindings,
-        "t2i_profile": kind == "t2i" and not qwen and workflow_id != ANIMA_ID,
+        "t2i_profile": kind == "t2i" and not qwen and workflow_id not in (ANIMA_ID, NETA_ID),
         "i2i_profile": kind in ("i2i", "inpaint"),
         "h3_profile": h3,
     }

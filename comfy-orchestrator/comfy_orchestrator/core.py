@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .parameters import OrchestratorError, PARAMS, check_param
 from . import image_prompts, camera_spec
-from .model_profiles import ANIMA_ID
+from .model_profiles import NETA_ID, T2I_ONLY
 from .model_registry import model_filename
 from .jobs import (JobJournal, JobCancellationRequested, JobExecutionFailed,
                    JobSubmissionRejected, run_job)
@@ -175,7 +175,7 @@ def execute(
     if selected_workflow is None:
         # Ordinary image generation must never switch into a costly video job.
         still = {key: entry for key, entry in workflows.items()
-                 if entry.get("kind") not in VIDEO_KINDS and key not in QWEN_IDS and key != ANIMA_ID}
+                 if entry.get("kind") not in VIDEO_KINDS and key not in T2I_ONLY}
         if still:
             workflows = still
     if not workflows:
@@ -407,7 +407,21 @@ def execute(
     saved_params = {**params, **h3_options, **checkpoint_options}
     if camera:
         saved_params[camera_spec.KEY] = camera
-    if image_prompts.supports_plan(workflows) and provider == "lmstudio":
+    if workflow_id == NETA_ID:
+        # Host-only conditioning prefix and exact source representations.
+        # Never pass Neta-specific headers to the other comparison models.
+        alt = alternate if all(params.get(key) == value for key, value in original_prompts.items()) else None
+        try:
+            bundle_params = image_prompts.bind_bundle(workflow_id, params, alt)
+        except OrchestratorError as exc:
+            if alt is None:
+                raise
+            note("Neta Lumina: 自然文の併用を省略（タグ＋接頭辞で生成）: " + str(exc))
+            bundle_params = image_prompts.bind_bundle(workflow_id, params, None)
+        params = {key: value for key, value in bundle_params.items() if key != image_prompts.KEY}
+        saved_params.update(bundle_params)
+        note("Neta Lumina: 公式推奨の接頭辞を適用")
+    elif image_prompts.supports_plan(workflows) and provider == "lmstudio":
         if alternate is not None and all(params.get(key) == value for key, value in original_prompts.items()):
             try:
                 bundle_params = image_prompts.bind_bundle(workflow_id, params, alternate)

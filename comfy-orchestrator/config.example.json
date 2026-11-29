@@ -386,6 +386,48 @@
         "steps": 8
       }
     },
+    "neta_lumina_t2i": {
+      "kind": "t2i",
+      "description": "Neta Lumina v1.0 / Lumina2 DiT。イラスト用タグと自然文の併用。公式推奨の接頭辞はホストが付加。30 Steps、CFG 5、Shift 6。",
+      "file": "workflows/neta_lumina_t2i.api.json",
+      "bindings": {
+        "positive_prompt": {
+          "node": "6",
+          "input": "text"
+        },
+        "negative_prompt": {
+          "node": "7",
+          "input": "text"
+        },
+        "width": {
+          "node": "8",
+          "input": "width"
+        },
+        "height": {
+          "node": "8",
+          "input": "height"
+        },
+        "steps": {
+          "node": "11",
+          "input": "steps"
+        },
+        "cfg": {
+          "node": "11",
+          "input": "cfg"
+        },
+        "seed": {
+          "node": "11",
+          "input": "seed"
+        }
+      },
+      "defaults": {
+        "negative_prompt": "worst quality, low quality, blurry, bad anatomy",
+        "width": 1024,
+        "height": 1024,
+        "steps": 30,
+        "cfg": 5
+      }
+    },
     "anima_t2i_basic": {
       "kind": "t2i",
       "description": "Anima / AnimaIka。タグまたは英語自然文によるイラスト生成。28 Steps、CFG 3.5、Shift 3。",

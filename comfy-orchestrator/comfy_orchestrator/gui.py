@@ -3101,7 +3101,7 @@ class Application:
             manager = getattr(self, "model_manager", None)
             if manager is not None and manager.winfo_exists():
                 manager.update_inventory(inventory)
-            self._log(f"ComfyUIモデル: SDXL {len(choices['sdxl'])}件 / Anima {len(choices['anima'])}件 / H3 {len(choices['h3'])}件")
+            self._log(f"ComfyUIモデル: SDXL {len(choices['sdxl'])}件 / Anima {len(choices['anima'])}件 / Neta {len(choices['neta'])}件 / H3 {len(choices['h3'])}件")
 
     def _on_event_generation_models_error(self, data):
         self._log("ComfyUIモデル一覧を更新できません: " + data)

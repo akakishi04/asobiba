@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from .parameters import OrchestratorError, PARAMS, check_param
-from .model_profiles import ANIMA_ID, anima_model_name, anima_models
+from .model_profiles import ANIMA_ID, NETA_BASE, anima_model_name, anima_models
 from .model_registry import parse_image_key, model_filename, installed_registrations
 from .h3 import H3_MODELS, h3_ref2va_model_key, h3_hybrid_model_key
 
@@ -139,6 +139,7 @@ def installed_model_choices(inventory: dict, registrations=()) -> dict:
                + tuple(key for item in local if item.spec.h3_modes for key in item.keys)),
         "anima": anima_models({"UNETLoader": native}) + tuple(item.keys[0] for item in local if item.spec.image_family == "anima"),
         "qwen": tuple(item.keys[0] for item in local if item.spec.image_family == "qwen"),
+        "neta": (NETA_BASE,) if NETA_BASE in inventory.get("CheckpointLoaderSimple", ()) else (),
         "sdxl": (tuple(name for name in inventory.get("CheckpointLoaderSimple", ())
                        if ("CheckpointLoaderSimple", name) not in claimed and sdxl_checkpoint_kind(name) is not None)
                  + tuple(item.keys[0] for item in local if item.spec.image_family == "sdxl")),

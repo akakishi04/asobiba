@@ -752,3 +752,14 @@ LM Studioによる対応画像の新規解釈では、同じ自然文・参照�
 Anima公式のタグ・文章併用方式（https://huggingface.co/circlestone-labs/Anima#prompting）に沿って、LM Studioに同じ意図から短いタグ列と具体的な英文を一緒に作らせます。タグは人物・属性・画風などの指定、文章は視点・配置・姿勢・材質・衣服のしわ・光と影などの関係の補足を重視します。両形式は他モデルでも単独使用できる完全な記述として保持します。衣装や承認済みキャラ特徴について、指定された個々の服の種類・配色・形・重ね着順・模様・装飾・左右差などを両形式に具体的に残す優先規則を共通化しています。品質改善用の装飾的なタグを衣装の指定より優先しません。構図専用・ポーズ専用の参照から衣装を勝手に取り込みません。品質タグ・画家名・scoreタグの強制追加は行いません。Negativeはタグ側のみをAnimaへ送信し、自然文側の否定命令を誤って負の条件に入れません。
 
 混合Positiveはタグ列と自然文を空行で連結する決定的なホスト処理で作るため、追加のLLM推論は不要です。混合実行の実際のPositive/Negativeと元の両形式をバージョン2のバンドルに保存します。従来のバージョン1・バンドルなし履歴の再生成は文字列をそのまま再利用し、自動移行しません。画像調整で修正指示を反映した時点で両形式を再構成します。直接のタグ編集は古い自然文を失効させ、次の修正指示までタグのみで生成します。合成後5000文字を超える場合、新規生成ではタグ形式へ戻してログを出し、調整時は変更を拒否します。生成モデルへの意味的な追従性や画質改善は実機比較が必要です。「両形式・実行用」は実際の送信文字列を最初のタブに表示し、タグ・自然文を別タブに表示します。混合時の通常の英語編集欄はタグ側の編集欄です。
+
+
+### Neta Lumina v1.0（公式 All-in-One）
+
+固定 T2I アダプター `neta_lumina_t2i` を追加しました。公式モデルの [配布ページ](https://huggingface.co/neta-art/Neta-Lumina/blob/main/neta-lumina-v1.0-all-in-one.safetensors) から `neta-lumina-v1.0-all-in-one.safetensors`（10.6 GB）をダウンロードし、ComfyUI の `models/checkpoints/` 直下に配置してください。SHA256 は `b7ee7c2c848f4c01e95cbd7be437a2196286125fbb5c53a92ea8fedc784249e4`（公式配布ページ掲載値）。公式配布は Apache-2.0、必要VRAMは8GB以上とされていますが、実際のVRAM使用量・速度・生成品質は未検証です。
+
+ComfyUIを再起動し、asobibaのモデル一覧で `Neta Lumina 1.0` を選びます。標準 CheckpointLoaderSimple、EmptySD3LatentImage、ModelSamplingAuraFlow (Shift 6)、res_multistep / linear_quadratic、30 Steps、CFG 5、1024×1024 を初期設定としています。幅・高さは16の倍数。追加カスタムノード・別エンコーダー・別VAEは不要なAll-in-One構成です。ファイル未導入時は生成前の依存確認で拒否します。
+
+公式 [Prompt Book](https://neta.art/blog/neta_lumina_prompt_book/) に沿って、タグと自然文のPositiveを組み合わせ、タグNegativeとそれぞれの専用接頭辞を適用します。接頭辞付きの実行文字列と、他のモデルでも使用できる接頭辞なしの両形式をバージョン3バンドルに保存します。編集時はタグ側を表示し、直接編集で自然文が失効した場合も接頭辞は保持します。通常生成・プロンプト確認・画角設定・履歴・画像調整・比較生成に対応します。I2I・ControlNet・派生モデルの任意ロードは今回対象外です。独自の生成モデル追加学習や外部推論APIは不要です。
+
+公式 [モデルカード](https://huggingface.co/neta-art/Neta-Lumina) / [配布ワークフロー](https://huggingface.co/neta-art/Neta-Lumina/blob/main/lumina_workflow.json) を参考に、All-in-One向けのAPI形式グラフを構成しました。

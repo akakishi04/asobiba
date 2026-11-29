@@ -10,6 +10,9 @@ import re
 
 from .model_registry import (parse_image_key, model_display, installed_registrations, recommended)
 
+NETA_ID = "neta_lumina_t2i"
+NETA_BASE = "neta-lumina-v1.0-all-in-one.safetensors"
+NETA_LABEL = "Neta Lumina 1.0"
 ANIMA_ID = "anima_t2i_basic"
 ANIMA_BASE = "anima-base-v1.0.safetensors"
 ANIMA_ENCODER = "qwen_3_06b_base.safetensors"
@@ -19,7 +22,7 @@ QWEN_ID = "qwen_image_2512_t2i"
 QWEN_FAST_ID = "qwen_image_2512_lightning_t2i"
 WAI_FAMILY = frozenset({WAI_ID, "wai_i2i_basic", "wai_inpaint_basic",
                         "wai_pose_skeleton", "wai_pose_detect"})
-T2I_ONLY = frozenset({ANIMA_ID, QWEN_ID, QWEN_FAST_ID})
+T2I_ONLY = frozenset({ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID})
 
 
 def anima_model_name(value):
@@ -70,6 +73,10 @@ def image_model_choices(workflows, inventory, sdxl_names, current_sdxl, current_
             result.append(ImageModelChoice("Qwen · " + model_display(key), QWEN_ID, key))
     if QWEN_FAST_ID in workflows:
         result.append(ImageModelChoice("Qwen-Image 2512 · Lightning 4 Steps", QWEN_FAST_ID))
+    if NETA_ID in workflows:
+        # The official all-in-one file is a fixed Lumina2 adapter, not SDXL.
+        # As with fixed Qwen workflows, preflight verifies the actual file.
+        result.append(ImageModelChoice(NETA_LABEL, NETA_ID))
     if ANIMA_ID in workflows:
         names = tuple(name for name in anima_models(inventory) if ("UNETLoader", name) not in claimed)
         names += tuple(item.keys[0] for item in local if item.spec.image_family == "anima")

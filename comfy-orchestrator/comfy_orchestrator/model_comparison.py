@@ -13,12 +13,12 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from . import image_prompts, camera_spec
 from .generation_runtime import build_template, preflight, check_cancel
 from .input_snapshot import copy_frozen_asset
-from .model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, defaults_for
+from .model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, defaults_for
 from .parameters import OrchestratorError, check_param
 from .workflow_registry import sdxl_checkpoint_kind, split_checkpoint_option
 from .comfy_client import ComfyUI
 
-COMPARISON_IDS = frozenset({WAI_ID, ANIMA_ID, QWEN_ID, QWEN_FAST_ID})
+COMPARISON_IDS = frozenset({WAI_ID, ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID})
 MAX_MODELS = 4
 POLICIES = {"recommended": "モデル推奨値", "common": "Steps・CFG共通"}
 MAX_GROUPS = 50
@@ -50,8 +50,8 @@ def prepare_targets(workflows, choices, registrations, *, width, height, seed,
         if workflow not in COMPARISON_IDS or entry.get("kind") != "t2i":
             raise OrchestratorError("比較生成は対応するT2Iモデル専用です")
         fixed = workflow == QWEN_FAST_ID or sdxl_checkpoint_kind(choice.filename) == "turbo"
-        if workflow in (QWEN_ID, QWEN_FAST_ID, ANIMA_ID) and (width % 16 or height % 16):
-            raise OrchestratorError("Anima・Qwenを含む比較の幅と高さは16の倍数にしてください")
+        if workflow in (QWEN_ID, QWEN_FAST_ID, ANIMA_ID, NETA_ID) and (width % 16 or height % 16):
+            raise OrchestratorError("Anima・Qwen・Neta Luminaを含む比較の幅と高さは16の倍数にしてください")
         defaults = defaults_for(workflows, choice, turbo=fixed, registrations=registrations)
         values = {"width": width, "height": height, "seed": seed,
                   "steps": defaults.get("steps"), "cfg": defaults.get("cfg")}
@@ -73,7 +73,7 @@ def prepare_targets(workflows, choices, registrations, *, width, height, seed,
 
 def representative(targets):
     """A single shared interpretation, not a model-specific rewrite per result."""
-    return next((t for workflow in (ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID)
+    return next((t for workflow in (ANIMA_ID, NETA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID)
                  for t in targets if t["workflow_id"] == workflow), targets[0])
 
 
@@ -91,7 +91,7 @@ def project_prompt_pair(result, targets, workflows):
     for target in targets:
         workflow = target["workflow_id"]
         fmt = image_prompts.prompt_format(workflow)
-        if fmt not in prompts or (workflow == ANIMA_ID and set(prompts) != set(image_prompts.FORMATS)):
+        if fmt not in prompts or (workflow in (ANIMA_ID, NETA_ID) and set(prompts) != set(image_prompts.FORMATS)):
             raise OrchestratorError("比較に必要なプロンプト形式が揃いません。解釈キャッシュをOFFにして再試行してください")
         overrides, expected_camera = camera_spec.split(target["overrides"], {workflow})
         if expected_camera != camera:

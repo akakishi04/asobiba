@@ -11,7 +11,7 @@ import json
 from .parameters import OrchestratorError, check_param
 from . import camera_spec
 from .workflow_registry import SDXL_WORKFLOW_IDS, QWEN_IDS
-from .model_profiles import ANIMA_ID
+from .model_profiles import ANIMA_ID, NETA_ID
 from .prompt_inference import request_validated, check_cancel
 
 KEY = "image_prompt_bundle"
@@ -20,6 +20,13 @@ FIELDS = ("positive_prompt", "negative_prompt")
 FORMATS = ("tags", "natural")
 LABELS = {"tags": "タグ形式", "natural": "自然文形式"}
 MIXED_VERSION = 2
+NETA_VERSION = 3
+# Fixed model-specific conditioning strings from the official Neta prompt book.
+# Stored standalone formats intentionally omit these headers.
+_NETA_HEADER = "You are an assistant designed to generate "
+_NETA_TAIL = " images based on textual prompts"
+NETA_PREFIXES = {"positive_prompt": _NETA_HEADER + "anime" + _NETA_TAIL + ".",
+                 "negative_prompt": _NETA_HEADER + "low-quality" + _NETA_TAIL}
 
 CLOTHING_FIDELITY_POLICY = (
     "\nAPPEARANCE AND COSTUME FIDELITY: Treat explicitly requested or user-approved "
@@ -38,7 +45,7 @@ CLOTHING_FIDELITY_POLICY = (
 
 
 def prompt_format(workflow_id):
-    return "tags" if workflow_id in SDXL_WORKFLOW_IDS or workflow_id == ANIMA_ID else "natural" if workflow_id in QWEN_IDS else None
+    return "tags" if workflow_id in SDXL_WORKFLOW_IDS | {ANIMA_ID, NETA_ID} else "natural" if workflow_id in QWEN_IDS else None
 
 
 def other_format(fmt):
@@ -98,6 +105,8 @@ def dual_policy(workflows):
     policy += CLOTHING_FIDELITY_POLICY
     if ANIMA_ID in workflows:
         policy += anima_policy()
+    if NETA_ID in workflows:
+        policy += neta_policy()
     return policy
 
 
@@ -120,6 +129,27 @@ def anima_policy():
     )
 
 
+def neta_policy():
+    return (
+        "\nNETA LUMINA CONDITIONING: The host adds the official positive and negative "
+        "conditioning headers and combines concise Danbooru-style visual tags with "
+        "the natural Positive as enrichment. Return only visual prompt contents, without "
+        "assistant headers or prompt-start markers. Describe identity, appearance, clothing, "
+        "pose, camera, lighting, environment and style when requested. Keep both formats "
+        "consistent, avoid unnecessary quality filler, and keep the combined text under "
+        "4000 characters. The tag Negative must name unwanted visual concepts."
+    )
+
+
+def _without_neta_header(values):
+    result = dict(values)
+    for key, prefix in NETA_PREFIXES.items():
+        value = result[key].lstrip()
+        if value.startswith(prefix):
+            result[key] = value[len(prefix):].lstrip(". \n\r\t")
+    return pair(result)
+
+
 def split_plan(plan, workflows):
     if not isinstance(plan, dict) or ALT not in plan or not supports_plan(workflows):
         return plan, None
@@ -135,17 +165,26 @@ def make_bundle(workflow_id, parameters, alternate, instructions=()):
     prompts = {fmt: active_pair(parameters)}
     if alternate is not None:
         prompts[other_format(fmt)] = pair(alternate)
+    if workflow_id == NETA_ID:
+        prompts = {key: _without_neta_header(value) for key, value in prompts.items()}
     return {"version": 1, "active_format": fmt, "prompts": prompts,
             "instructions": list(instructions)}
 
 
 def execution_pair(bundle):
-    """Version 1 uses the stored active pair; version 2 has fixed Anima composition.
+    """Version 1 is literal, version 2 Anima mixed, version 3 Neta conditioning.
 
     Never alter either source representation. In particular, a natural negative
     such as "Avoid blur" is not a safe literal negative-conditioning phrase.
     """
     active = pair(bundle["prompts"][bundle["active_format"]])
+    if bundle["version"] == NETA_VERSION:
+        natural = bundle["prompts"].get("natural")
+        positive = active["positive_prompt"].strip()
+        if natural is not None:
+            positive += "\n\n" + pair(natural)["positive_prompt"].strip()
+        return pair({"positive_prompt": NETA_PREFIXES["positive_prompt"] + "\n" + positive,
+                     "negative_prompt": NETA_PREFIXES["negative_prompt"] + "\n" + active["negative_prompt"]})
     if bundle["version"] != MIXED_VERSION:
         return active
     natural = pair(bundle["prompts"]["natural"])
@@ -160,17 +199,25 @@ def bind_bundle(workflow_id, parameters, alternate, instructions=()):
     bundle = make_bundle(workflow_id, parameters, alternate, instructions)
     if workflow_id == ANIMA_ID and alternate is not None:
         bundle["version"] = MIXED_VERSION
+    elif workflow_id == NETA_ID:
+        bundle["version"] = NETA_VERSION
     return {**parameters, **execution_pair(bundle), KEY: bundle}
 
 
 def is_mixed(parameters):
     bundle = parameters.get(KEY)
-    return isinstance(bundle, dict) and bundle.get("version") == MIXED_VERSION
+    return isinstance(bundle, dict) and (bundle.get("version") == MIXED_VERSION or
+            (bundle.get("version") == NETA_VERSION and "natural" in bundle.get("prompts", {})))
+
+
+def is_host_composed(parameters):
+    bundle = parameters.get(KEY)
+    return isinstance(bundle, dict) and bundle.get("version") in (MIXED_VERSION, NETA_VERSION)
 
 
 def editor_pair(parameters, workflow_id):
     """Direct editing targets the standalone active representation."""
-    if not is_mixed(parameters):
+    if not is_host_composed(parameters):
         return active_pair(parameters)
     _, bundle = split_saved(parameters, workflow_id)
     return dict(bundle["prompts"][bundle["active_format"]])
@@ -184,8 +231,10 @@ def split_saved(parameters, workflow_id):
     fmt = prompt_format(workflow_id)
     if (fmt is None or not isinstance(bundle, dict) or set(bundle) !=
             {"version", "active_format", "prompts", "instructions"}
-            or type(bundle["version"]) is not int or bundle["version"] not in (1, MIXED_VERSION)
+            or type(bundle["version"]) is not int or bundle["version"] not in (1, MIXED_VERSION, NETA_VERSION)
             or (bundle["version"] == MIXED_VERSION and workflow_id != ANIMA_ID)
+            or (bundle["version"] == NETA_VERSION and workflow_id != NETA_ID)
+            or (workflow_id == NETA_ID and bundle["version"] != NETA_VERSION)
             or bundle["active_format"] != fmt):
         raise OrchestratorError("保存された画像プロンプト形式が不正です")
     prompts, instructions = bundle["prompts"], bundle["instructions"]
@@ -217,10 +266,12 @@ def synchronize(parameters, workflow_id, previous):
     fmt = bundle["active_format"]
     edited = active_pair(parameters)
     original = bundle["prompts"][fmt]
-    if edited == original or (is_mixed(previous) and all(
+    if edited == original or (is_host_composed(previous) and all(
             edited[field].strip() == original[field].strip() for field in FIELDS)):
         # The editor may be displaying just the tag component of a mixed prompt.
         return {**parameters, **execution_pair(bundle), KEY: bundle}
+    if workflow_id == NETA_ID:
+        return bind_bundle(workflow_id, parameters, None, bundle["instructions"])
     result = dict(parameters)
     result[KEY] = make_bundle(workflow_id, result, None, bundle["instructions"])
     return result
@@ -295,6 +346,8 @@ def revise_bundle(draft, instruction, *, camera_update=None):
     system += CLOTHING_FIDELITY_POLICY
     if draft.workflow_id == ANIMA_ID:
         system += anima_policy()
+    elif draft.workflow_id == NETA_ID:
+        system += neta_policy()
     if camera_update is not None:
         system += camera_spec.update_policy(old_camera, new_camera)
     elif old_camera:
@@ -380,6 +433,8 @@ def rewrite_adjustment(draft, instruction):
     )
     if draft.workflow_id == ANIMA_ID:
         system += anima_policy()
+    elif draft.workflow_id == NETA_ID:
+        system += neta_policy()
     system += ADJUSTMENT_POLICY
     if camera:
         system += (
