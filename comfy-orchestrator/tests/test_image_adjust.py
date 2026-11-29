@@ -141,6 +141,34 @@ class ImageAdjustmentTests(unittest.TestCase):
         self.assertEqual(AdjustmentState.capture(draft), before)
         self.controller.generate_prepared.assert_not_called()
 
+    def test_toon_adjustment_keeps_json_output_contract(self):
+        from comfy_orchestrator import structured_format
+        import importlib.util
+        if importlib.util.find_spec("toon_format") is None:
+            self.skipTest("optional TOON dependency is not installed")
+        import toon_format
+        draft = self.draft()
+        draft.controller.config["llm"]["structured_input_format"] = "toon"
+        reply = {"tags": {"positive_prompt": "green tree", "negative_prompt": "bad"},
+                 "natural": {"positive_prompt": "A green tree.", "negative_prompt": "Avoid blur."},
+                 "report": {"preserve": [], "change": ["木を緑に"], "remove": []}}
+
+        def rewrite(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+            self.assertIsInstance(payload, structured_format.StructuredText)
+            self.assertEqual(payload.input_format, "toon")
+            data = toon_format.loads(str(payload).split("\n", 2)[2].rsplit("\nEND TOON DATA", 1)[0])
+            self.assertEqual(data["latest_instruction"], "木を緑に")
+            self.assertEqual(data["current_prompts"]["tags"]["positive_prompt"], "tree")
+            self.assertIn("report", schema["required"])
+            return validate(reply)
+
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)), \
+                patch.object(image_prompts, "request_validated", side_effect=rewrite):
+            draft.apply_adjustment("木を緑に")
+        self.assertEqual(draft.parameters["positive_prompt"], "green tree")
+        row, = self.diagnostics(draft)
+        self.assertEqual(row["structured_input_format"], "toon")
+
     def test_diagnostic_retains_observation_when_rewrite_fails(self):
         draft = self.draft()
         before = AdjustmentState.capture(draft)

@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .h3 import H3_ENCODER_LABELS
+from .structured_format import LABELS as INPUT_FORMAT_LABELS
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class ConnectionVariables:
     h3_encoder_model: tk.Variable
     h3_encoder_cpu: tk.Variable
     dark_mode: tk.Variable
+    structured_input_format: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -68,8 +70,15 @@ class ConnectionPanel:
         ttk.Combobox(encoder_row, textvariable=variables.h3_encoder_model,
                      values=tuple(H3_ENCODER_LABELS.values()), state="readonly", width=18).pack(side="left")
         ttk.Checkbutton(encoder_row, text="CPU実行", variable=variables.h3_encoder_cpu).pack(side="left", padx=(10, 0))
+        if variables.structured_input_format is not None:
+            format_row = ttk.Frame(connection)
+            format_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(2, 2))
+            ttk.Label(format_row, text="LLM構造化入力").pack(side="left", padx=(0, 6))
+            ttk.Combobox(format_row, textvariable=variables.structured_input_format,
+                         values=tuple(INPUT_FORMAT_LABELS.values()), state="readonly", width=18).pack(side="left")
+            ttk.Label(format_row, text="出力はJSON固定", style="Muted.TLabel").pack(side="left", padx=(8, 0))
         settings_actions = ttk.Frame(connection)
-        settings_actions.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        settings_actions.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         ttk.Checkbutton(settings_actions, text="ダーク表示", variable=variables.dark_mode,
                         command=actions.switch_theme).pack(side="left")
         ttk.Button(settings_actions, text="保存", command=actions.save).pack(side="right")
@@ -79,7 +88,7 @@ class ConnectionPanel:
         self.free_memory_button = ttk.Button(settings_actions, text="生成モデル解放", command=actions.release_memory)
         self.free_memory_button.pack(side="right", padx=(0, 6))
         ttk.Button(connection, text="運用情報・保存容量", command=actions.show_operations).grid(
-            row=5, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            row=6, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
     def toggle(self) -> None:
         if self.connection_visible:

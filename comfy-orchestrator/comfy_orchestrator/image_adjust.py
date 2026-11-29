@@ -171,6 +171,7 @@ class ImageAdjustDraft(SinglePromptDraft):
             inputs={key: image_identity(path) for key, path in self.assets.items()},
             parameters_before=copy.deepcopy(self.parameters),
             llm_model=llm.get("model"), image_reasoning=llm.get("image_reasoning"),
+            structured_input_format=llm.get("structured_input_format", "json"),
             **fields,
         )
         self._diagnostic_update(record)

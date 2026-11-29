@@ -27,7 +27,7 @@ from .model_runtime import record_model_event
 from .prompt_inference import (structured_payload, read_json_reply, request_validated,
                                image_reasoning_option, image_reasoning_description,
                                token_policy_description)
-from . import h3_prompt
+from . import h3_prompt, structured_format
 from .prompt_profiles import (
     DEFAULT_T2I_PROFILE, T2I_PROFILE_LEGACY,
     DEFAULT_I2I_PROFILE, I2I_PROFILE_LEGACY,
@@ -376,8 +376,11 @@ class LMStudio:
                 is_t2i_context(workflows) and profile != T2I_PROFILE_LEGACY
             ) else "composition of image to edit"
         )
+        still_plan = bool(workflows) and all(entry.get("kind") in ("t2i", "i2i", "inpaint", "pose")
+                                             for entry in workflows.values())
+        catalog_text = structured_format.serialize(catalog, self.settings, enabled=still_plan)
         user_text = (
-            f"Available workflows: {json.dumps(catalog, ensure_ascii=False)}\n"
+            f"Available workflows: {catalog_text}\n"
             f"Reference image routed to ComfyUI: {'yes' if image and not composition_only else 'no'}\n"
             f"Reference image visible to the LLM: "
             f"{'yes' if self._has_visual_input else 'no'}\n"
@@ -392,6 +395,8 @@ class LMStudio:
             + (f"Host video duration: {self.settings['_h3_duration_seconds']:.2f} seconds at 24 FPS.\n" if H3_I2V_ID in workflows and "_h3_duration_seconds" in self.settings else "")
             + f"User request: {text}"
         )
+        if still_plan:
+            user_text = structured_format.compose(user_text, catalog_text)
         message: dict[str, Any] = {"role": "user", "content": user_text}
         if self._has_visual_input:
             if not image.is_file():
@@ -459,12 +464,15 @@ class LMStudio:
                     progress("【構図認識結果】\n" + report)
                 # Explicit visual facts are now input to the ordinary planner.
                 # Avoid a second image encode, limiting local GPU overhead.
+                observed_text = structured_format.serialize(observed, self.settings, enabled=still_plan)
                 message["content"] = (
                     user_text
                     + "\nVisual observations (model-estimated; unknown means not visible):\n"
-                    + json.dumps(observed, ensure_ascii=False)
+                    + observed_text
                     + ("\nUse these facts only to support the requested motion in natural English sentences. Do not invent hidden details." if video_only else "\nTranslate only well-supported observations into tags. Never fabricate the location of hidden joints.")
                 )
+                if still_plan:
+                    message["content"] = structured_format.compose(message["content"], catalog_text, observed_text)
             if progress and is_t2i_context(workflows):
                 progress(
                     "T2Iプロンプト: "
@@ -612,6 +620,8 @@ class LMStudio:
                     ], "comfy_character_observation", observation_schema(),
                 ))
             info("キャラ特徴: 造形上の共通性・相違点・同一性の仮説を統合")
+            observation_text = structured_format.serialize(
+                [{"image": i, "traits": obs} for i, obs in enumerate(observations, 1)], self.settings)
             combined = structured(
                 [
                     {"role": "system", "content": (
@@ -668,16 +678,11 @@ class LMStudio:
                         "Never confuse a changed art style with changed character anatomy. "
                         "No identity hypothesis is guaranteed; the user must verify it."
                     )},
-                    {"role": "user", "content": (
+                    {"role": "user", "content": structured_format.compose(
                         f"参照画像の枚数: {len(paths)}。画像ごとの観察結果から、"
                         "日本語の文章でキャラの核、共通点、差分を整理してください。"
                         "キー名やenum値だけはスキーマどおりにしてください。\n"
-                        + json.dumps(
-                            [
-                                {"image": i, "traits": obs}
-                                for i, obs in enumerate(observations, 1)
-                            ], ensure_ascii=False,
-                        )
+                        + observation_text, observation_text
                     )},
                 ], "comfy_character_intersection", intersection_schema(),
             )
@@ -746,10 +751,10 @@ class LMStudio:
                     },
                     {
                         "role": "user",
-                        "content": json.dumps({
+                        "content": structured_format.serialize({
                             "current_description": original,
                             "edit_instruction": instruction.strip(),
-                        }, ensure_ascii=False),
+                        }, self.settings),
                     },
                 ],
                 "comfy_character_revision_ja",

@@ -23,7 +23,7 @@ jobs:
       - name: Install media test dependencies
         shell: pwsh
         run: |
-          python -m pip install Pillow
+          python -m pip install Pillow toon-format==1.2.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
             choco install ffmpeg -y --no-progress

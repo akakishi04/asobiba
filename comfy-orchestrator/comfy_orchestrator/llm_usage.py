@@ -16,8 +16,11 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .structured_format import request_metadata
+
 _ACTIVE = ContextVar("llm_usage_session", default=None)
 _PURPOSE = ContextVar("llm_usage_purpose", default=None)
+_ATTEMPT = ContextVar("llm_validation_attempt", default=None)
 
 ACTIONS = {
     "generate": "直接生成", "review": "プロンプト確認",
@@ -40,7 +43,9 @@ MODES = {"image": "画像", "video": "動画", "continuous": "連続動画", "ch
 
 TOKEN_COLUMNS = ("input_tokens", "output_tokens", "reasoning_tokens", "cached_input_tokens")
 REQUEST_FIELDS = ("request_id", "operation_id", "requested_at", "provider", "route",
-                  "purpose", "model", "vision", "request_status", "seconds", *TOKEN_COLUMNS)
+                  "purpose", "model", "vision", "request_status", "seconds", *TOKEN_COLUMNS,
+                  "structured_input_format", "structured_input_chars", "structured_input_lines",
+                  "validation_attempt", "validation_status")
 OPERATION_FIELDS = ("operation_id", "group_id", "started_at", "finished_at", "action",
                     "mode", "workflow", "frames", "cuts", "operation_status", "recording_errors")
 
@@ -85,6 +90,27 @@ def inference_purpose(name):
         yield
     finally:
         _PURPOSE.reset(token)
+
+
+@contextmanager
+def inference_attempt(number):
+    """Associate a validator outcome with the exact HTTP request, if recorded."""
+    state = {"number": number, "request_id": None, "session": None}
+    token = _ATTEMPT.set(state)
+    try:
+        yield state
+    finally:
+        _ATTEMPT.reset(token)
+
+
+def mark_validation(state, status):
+    session = state.get("session")
+    request_id = state.get("request_id")
+    if session is not None and request_id is not None:
+        try:
+            session.store._mark_validation(request_id, status)
+        except Exception as exc:
+            session.record_error(exc)
 
 
 def request_purpose(provider, payload):
@@ -189,6 +215,18 @@ class UsageStore:
                         cached_input_tokens INTEGER
                     )
                 """)
+                columns = {row[1] for row in con.execute("PRAGMA table_info(llm_requests)")}
+                for name, kind in (
+                    ("structured_input_format", "TEXT"), ("structured_input_chars", "INTEGER"),
+                    ("structured_input_lines", "INTEGER"), ("validation_attempt", "INTEGER"),
+                    ("validation_status", "TEXT"),
+                ):
+                    if name not in columns:
+                        try:
+                            con.execute(f"ALTER TABLE llm_requests ADD COLUMN {name} {kind}")
+                        except sqlite3.OperationalError:
+                            if name not in {row[1] for row in con.execute("PRAGMA table_info(llm_requests)")}:
+                                raise
                 con.execute("CREATE INDEX IF NOT EXISTS llm_requests_operation ON llm_requests(operation_id)")
                 con.execute("CREATE INDEX IF NOT EXISTS llm_operations_started ON llm_operations(started_at)")
                 yield con
@@ -216,14 +254,23 @@ class UsageStore:
 
     def _start_request(self, operation_id, provider, route, payload, model):
         request_id = uuid.uuid4().hex
+        mode, chars, lines = request_metadata(payload)
+        attempt = _ATTEMPT.get()
         with self._connection() as con:
             con.execute("""
                 INSERT INTO llm_requests
-                (request_id, operation_id, requested_at, provider, route, purpose, model, vision, request_status)
-                VALUES (?,?,?,?,?,?,?,?,'running')
+                (request_id, operation_id, requested_at, provider, route, purpose, model, vision, request_status,
+                 structured_input_format, structured_input_chars, structured_input_lines, validation_attempt)
+                VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?)
             """, (request_id, operation_id, _now(), provider, route, request_purpose(provider, payload),
-                  str(model or _dict(payload).get("model") or "unknown")[:1024], int(_has_vision(payload))))
+                  str(model or _dict(payload).get("model") or "unknown")[:1024], int(_has_vision(payload)),
+                  mode, chars, lines, attempt["number"] if attempt is not None else None))
         return request_id
+
+    def _mark_validation(self, request_id, status):
+        with self._connection() as con:
+            con.execute("UPDATE llm_requests SET validation_status=? WHERE request_id=? AND request_status='response'",
+                        (status, request_id))
 
     def _finish_request(self, request_id, status, elapsed, usage):
         with self._connection() as con:
@@ -277,14 +324,21 @@ class UsageStore:
             total["unfinished"] = con.execute(
                 "SELECT COUNT(*) FROM llm_operations WHERE operation_status='running'").fetchone()[0]
             operations = [dict(row) for row in con.execute(f"""
-                SELECT o.*, {_AGG} FROM
+                SELECT o.*, {_AGG},
+                    GROUP_CONCAT(DISTINCT r.structured_input_format) AS input_formats FROM
                     (SELECT * FROM llm_operations ORDER BY started_at DESC, operation_id DESC LIMIT ?) o
                 LEFT JOIN llm_requests r ON r.operation_id=o.operation_id
                 GROUP BY o.operation_id ORDER BY o.started_at DESC, o.operation_id DESC
             """, (limit,))]
             purposes = [dict(row) for row in con.execute(f"""
-                SELECT r.model, r.purpose, {_AGG} FROM llm_requests r
-                GROUP BY r.model, r.purpose ORDER BY r.model, r.purpose
+                SELECT r.model, r.purpose, r.structured_input_format, {_AGG},
+                    SUM(r.seconds) AS seconds,
+                    SUM(CASE WHEN r.validation_attempt > 1 THEN 1 ELSE 0 END) AS retries,
+                    SUM(CASE WHEN r.validation_status = 'invalid' THEN 1 ELSE 0 END) AS invalid_outputs,
+                    COUNT(r.validation_status) AS validated_outputs
+                FROM llm_requests r
+                GROUP BY r.model, r.purpose, r.structured_input_format
+                ORDER BY r.model, r.purpose, r.structured_input_format
             """)]
         return {"total": total, "operations": operations, "purposes": purposes}
 
@@ -341,6 +395,9 @@ def measured_request(provider, route, payload, model, send):
     request_id = None
     try:
         request_id = session.store._start_request(session.operation_id, provider, route, payload, model)
+        attempt = _ATTEMPT.get()
+        if attempt is not None:
+            attempt.update(request_id=request_id, session=session)
     except Exception as exc:
         session.record_error(exc)
     started = time.monotonic()

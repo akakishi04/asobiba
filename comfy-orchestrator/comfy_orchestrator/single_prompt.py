@@ -21,6 +21,7 @@ from .lmstudio import LMStudio
 from .model_runtime import release_comfy_before_llm
 from .parameters import OrchestratorError, check_param
 from .prompt_inference import check_cancel, request_validated
+from . import structured_format
 from .prompt_review import protect, restore, translate_pending
 from .workflow_registry import H3_I2V_ID, SDXL_WORKFLOW_IDS
 
@@ -250,7 +251,9 @@ class SinglePromptDraft:
                     staged[key] = restore(text, tokens[key]) if key in tokens else text
                 return self.canonical_parameters(staged)
             result = request_validated(
-                client, instance, system, json.dumps(payload, ensure_ascii=False),
+                client, instance, system, structured_format.serialize(
+                    payload, self.controller.config.get("llm", {}),
+                    enabled=operation == "regenerate" and image_prompts.prompt_format(self.workflow_id) is not None),
                 {"type": "object", "properties": {key: {"type": "string", "maxLength": 5000}
                                                     for key in keys},
                  "required": list(keys), "additionalProperties": False},

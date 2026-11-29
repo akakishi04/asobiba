@@ -78,6 +78,7 @@ from .history_presentation import history_request_text, history_prompt_details
 from .prompt_viewer import show_prompt_details, show_saved_character_features, show_composition_report
 from .output_views import ResultView, HistoryView, ResultActions, HistoryActions
 from .settings_ui import ConnectionPanel, ConnectionVariables, ConnectionActions
+from . import structured_format
 from .generation_view import GenerationView, GenerationVariables, GenerationActions
 from .h3_model_picker import model_choices as h3_picker_choices, select_model_key
 from .task_controller import TaskController, EventRouter
@@ -222,6 +223,7 @@ class Application:
         self.use_prompt_cache = tk.BooleanVar(value=options.get("use_prompt_cache", True))
         self.model = tk.StringVar(value="" if llm.get("model") == "SELECT_IN_GUI" else llm.get("model", ""))
         self.image_reasoning = tk.StringVar(value=IMAGE_REASONING_LABELS.get(llm.get("image_reasoning", "off"), "OFF"))
+        self.structured_input_format = tk.StringVar(value=structured_format.LABELS[structured_format.selected(llm)])
         try:
             self.camera_spec = camera_spec.normalize(options.get(camera_spec.KEY))
         except core.OrchestratorError:
@@ -366,6 +368,7 @@ class Application:
                 unload_llm=self.unload_llm,
                 free_comfy=self.free_comfy,
                 use_prompt_cache=self.use_prompt_cache,
+                structured_input_format=self.structured_input_format,
                 h3_encoder_model=self.h3_encoder_model,
                 h3_encoder_cpu=self.h3_encoder_cpu,
                 dark_mode=self.dark_mode,
@@ -1672,6 +1675,8 @@ class Application:
         config["llm"]["unload_after_inference"] = self.unload_llm.get()
         if hasattr(self, "image_reasoning"):
             config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
+        if hasattr(self, "structured_input_format"):
+            config["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
         config["llm"]["send_reference_to_llm"] = self.vision_composition.get()
         config["llm"]["t2i_prompt_profile"] = T2I_LABEL_TO_PROFILE[
             self.t2i_profile.get()
@@ -1868,6 +1873,8 @@ class Application:
             return
         self.character_analysis_running = True
         settings = copy.deepcopy(self.config["llm"])
+        if hasattr(self, "structured_input_format"):
+            settings[structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
         settings.update({
             "base_url": self.llm_url.get().strip(),
             "model": model,
@@ -1906,6 +1913,8 @@ class Application:
             return
         self.character_analysis_running = True
         settings = copy.deepcopy(self.config["llm"])
+        if hasattr(self, "structured_input_format"):
+            settings[structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
         settings.update({
             "base_url": self.llm_url.get().strip(),
             "model": model,
@@ -2011,6 +2020,8 @@ class Application:
                           unload_after_inference=self.unload_llm.get(), send_reference_to_llm=False)
         if hasattr(self, "image_reasoning"):
             cfg["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
+        if hasattr(self, "structured_input_format"):
+            cfg["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
         cfg["comfyui"].update(base_url=self.comfy_url.get().strip(), free_before_llm=self.free_comfy.get())
         for name in ("llm", "comfyui"):
             try:
@@ -2059,6 +2070,8 @@ class Application:
             return
         if operation in ("regenerate", "camera", "model", "route", "edit", "edit_generate") and hasattr(self, "image_reasoning"):
             draft.controller.config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
+        if hasattr(self, "structured_input_format"):
+            draft.controller.config["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
         self._adjust_operation = operation
         self._adjust_edit_applied = False
         self._set_busy({"generate": "画像調整: 生成中", "model": "画像調整: モデル変更中",
@@ -3032,6 +3045,8 @@ class Application:
         cache = self.project_workspace.translation_cache
         if operation == "regenerate" and hasattr(self, "image_reasoning"):
             draft.controller.config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
+        if hasattr(self, "structured_input_format"):
+            draft.controller.config["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
         if operation == "generate":
             context = draft.context
             self.review.begin(request_text=draft.request, profile=context["prompt_profile"],

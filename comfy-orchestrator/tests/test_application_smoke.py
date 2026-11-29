@@ -34,6 +34,10 @@ class ApplicationSmokeTests(unittest.TestCase):
                     app.image_reasoning.set("ON")
                     self.assertEqual(app._collect_config()["llm"]["image_reasoning"], "on")
                     app.image_reasoning.set("OFF")
+                    self.assertEqual(app.structured_input_format.get(), "JSON（従来）")
+                    app.structured_input_format.set("TOON")
+                    self.assertEqual(app._collect_config()["llm"]["structured_input_format"], "toon")
+                    app.structured_input_format.set("JSON（従来）")
                     app.camera_spec = {"elevation":"low"}
                     app._sync_camera_button()
                     self.assertEqual(app._collect_config()["ui"]["camera_spec"], {"elevation":"low"})

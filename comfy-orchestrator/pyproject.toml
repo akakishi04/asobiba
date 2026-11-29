@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
+toon = ["toon-format==1.2.0"]
 video = ["python-vlc>=3.0.21203,<4"]
 
 [tool.setuptools]

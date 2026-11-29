@@ -143,53 +143,63 @@ def request_validated(client, instance_id, system, user_content, response_schema
         # answer against the host contract instead of trusting model text.
         system += ("\nRequired JSON schema (return an object matching it):\n" +
                    json.dumps(response_schema, ensure_ascii=False))
+    from .llm_usage import inference_attempt, mark_validation
     feedback = ""
     for attempt in range(2):
         check_cancel(cancel_event)
-        try:
-            if native:
-                from .llm_usage import inference_purpose
-                with inference_purpose(name):
-                    reply = _request(client.settings, "/api/v1/chat", {
-                        "model": instance_id, "system_prompt": system + feedback,
-                        "input": user_content, "stream": False, "store": False,
-                        "reasoning": reasoning, "temperature": 0.0 if translating else 0.2,
-                    })
-                output = reply.get("output")
-                if not isinstance(output, list):
-                    raise OrchestratorError("LM Studioのnative chat応答形式が不正です")
-                content = "\n".join(item["content"] for item in output
-                                    if isinstance(item, dict) and item.get("type") == "message"
-                                    and isinstance(item.get("content"), str))
-                stats = reply.get("stats", {})
-                reasoning_tokens = stats.get("reasoning_output_tokens", 0) if isinstance(stats, dict) else 0
-                if any(isinstance(item, dict) and item.get("type") == "reasoning"
-                       and item.get("content") for item in output):
-                    reasoning_tokens = reasoning_tokens or "あり"
-                # Do not use reasoning as the answer. Accept only a complete
-                # JSON object, optionally inside a single whole-output fence.
-                fenced = re.fullmatch(r"\s*\x60{3}(?:json)?\s*(.*?)\s*\x60{3}\s*", content, re.S | re.I)
-                if fenced:
-                    content = fenced.group(1)
-                reply = {"choices": [{"message": {"content": content,
-                                                   "reasoning_content": bool(reasoning_tokens)}}]}
-            else:
-                reply = _request(client.settings, "/v1/chat/completions", structured_payload(
-                    instance_id, [{"role": "system", "content": system + feedback},
-                                  {"role": "user", "content": user_content}], name, response_schema,
-                    temperature=0.0 if translating else 0.2,
-                ))
-        except OrchestratorError as exc:
-            raise OrchestratorError(
-                f"{label}（試行{attempt+1} / {budget}）: {exc}"
-            ) from exc
-        check_cancel(cancel_event)
-        check_final_reply(reply, label, budget)
-        try:
-            return validator(read_json_reply(reply, label))
-        except OrchestratorError as exc:
-            if attempt:
+        with inference_attempt(attempt + 1) as telemetry:
+            try:
+                if native:
+                    from .llm_usage import inference_purpose
+                    with inference_purpose(name):
+                        reply = _request(client.settings, "/api/v1/chat", {
+                            "model": instance_id, "system_prompt": system + feedback,
+                            "input": user_content, "stream": False, "store": False,
+                            "reasoning": reasoning, "temperature": 0.0 if translating else 0.2,
+                        })
+                    output = reply.get("output")
+                    if not isinstance(output, list):
+                        raise OrchestratorError("LM Studioのnative chat応答形式が不正です")
+                    content = "\n".join(item["content"] for item in output
+                                        if isinstance(item, dict) and item.get("type") == "message"
+                                        and isinstance(item.get("content"), str))
+                    stats = reply.get("stats", {})
+                    reasoning_tokens = stats.get("reasoning_output_tokens", 0) if isinstance(stats, dict) else 0
+                    if any(isinstance(item, dict) and item.get("type") == "reasoning"
+                           and item.get("content") for item in output):
+                        reasoning_tokens = reasoning_tokens or "あり"
+                    # Do not use reasoning as the answer. Accept only a complete
+                    # JSON object, optionally inside a single whole-output fence.
+                    fenced = re.fullmatch(r"\s*\x60{3}(?:json)?\s*(.*?)\s*\x60{3}\s*", content, re.S | re.I)
+                    if fenced:
+                        content = fenced.group(1)
+                    reply = {"choices": [{"message": {"content": content,
+                                                       "reasoning_content": bool(reasoning_tokens)}}]}
+                else:
+                    reply = _request(client.settings, "/v1/chat/completions", structured_payload(
+                        instance_id, [{"role": "system", "content": system + feedback},
+                                      {"role": "user", "content": user_content}], name, response_schema,
+                        temperature=0.0 if translating else 0.2,
+                    ))
+            except OrchestratorError as exc:
+                raise OrchestratorError(
+                    f"{label}（試行{attempt+1} / {budget}）: {exc}"
+                ) from exc
+            check_cancel(cancel_event)
+            try:
+                check_final_reply(reply, label, budget)
+            except OrchestratorError:
+                mark_validation(telemetry, "invalid")
                 raise
-            feedback = "\nCorrect the invalid structured output and return the complete JSON again. Validation error: " + str(exc)[:220]
-            if progress:
-                progress(("画像: " if direct_answer else "H3: ") + "プロンプト形式を1回修正します: " + str(exc)[:220])
+            try:
+                value = validator(read_json_reply(reply, label))
+            except OrchestratorError as exc:
+                mark_validation(telemetry, "invalid")
+                if attempt:
+                    raise
+                feedback = "\nCorrect the invalid structured output and return the complete JSON again. Validation error: " + str(exc)[:220]
+                if progress:
+                    progress(("画像: " if direct_answer else "H3: ") + "プロンプト形式を1回修正します: " + str(exc)[:220])
+            else:
+                mark_validation(telemetry, "valid")
+                return value

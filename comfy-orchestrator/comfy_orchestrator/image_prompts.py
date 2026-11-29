@@ -9,7 +9,7 @@ import copy
 import json
 
 from .parameters import OrchestratorError, check_param
-from . import camera_spec
+from . import camera_spec, structured_format
 from .workflow_registry import SDXL_WORKFLOW_IDS, QWEN_IDS
 from .model_profiles import ANIMA_ID, NETA_ID, QWEN21_ID
 from .prompt_inference import request_validated, check_cancel
@@ -357,8 +357,9 @@ def revise_bundle(draft, instruction, *, camera_update=None):
         system += camera_spec.update_policy(old_camera, new_camera)
     elif old_camera:
         system += camera_spec.policy(old_camera)
-    payload = json.dumps({"original_request": draft.request, "current_prompts": prompts,
-                          "active_format": fmt, "instruction": instruction}, ensure_ascii=False)
+    payload = structured_format.serialize(
+        {"original_request": draft.request, "current_prompts": prompts,
+         "active_format": fmt, "instruction": instruction}, draft.controller.config.get("llm", {}))
 
     def validate(reply):
         if set(reply) != set(schema["required"]):
@@ -542,7 +543,7 @@ def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False, o
             if on_observation is not None:
                 on_observation(observation)
         return request_validated(
-            client, instance, system, json.dumps(payload, ensure_ascii=False), schema,
+            client, instance, system, structured_format.serialize(payload, draft.controller.config.get("llm", {})), schema,
             "image_adjust_rewrite", validate, draft.controller.note,
             draft.controller.cancel_event, direct_answer=True)
 
@@ -567,8 +568,9 @@ def complete_formats(draft):
         "Preserve all visible attributes, subject counts, relationships, camera, exclusions and emphasis. "
         "Do not revise the scene, invent details or add model settings. Return only the converted pair."
     )
-    payload = json.dumps({"source_format": fmt, "target_format": target, "source": source},
-                         ensure_ascii=False)
+    payload = structured_format.serialize(
+        {"source_format": fmt, "target_format": target, "source": source},
+        draft.controller.config.get("llm", {}))
 
     def validate(reply):
         converted = camera_spec.apply_pair(pair(reply), camera, target)
