@@ -123,7 +123,7 @@ class ImageAdjustWindow(tk.Toplevel):
                                      state="readonly", width=9)
         self.route_box.pack(side="left", padx=(4, 8))
         self.route_box.bind("<<ComboboxSelected>>", self._switch_route)
-        self.vision_box = ttk.Checkbutton(route_row, text="画像認識", variable=self.vision)
+        self.vision_box = ttk.Checkbutton(route_row, text="基準画像を認識", variable=self.vision)
         self.vision_box.pack(side="left")
         self.strength_row = ttk.Frame(controls)
         self.strength_row.pack(fill="x", pady=(0, 4))
@@ -389,8 +389,11 @@ class ImageAdjustWindow(tk.Toplevel):
         self._update_prompt_labels()
         roles = (("実際の参照画像", "image"), ("マスク", "mask_image"), ("ポーズ", "pose_image"),
                  ("構図参考（プロンプト由来）", "composition_image"))
-        self.input_label.set("\n".join(f"{label}: {'あり' if self.draft.assets.get(key) else 'なし'}"
-                                       for label, key in roles))
+        lines = [f"{label}: {self.draft.assets[key].name if self.draft.assets.get(key) else 'なし'}"
+                 for label, key in roles]
+        if self.draft.adjustment_route == "i2i":
+            lines.append("修正指示の反映時は基準画像を入力にします。")
+        self.input_label.set("\n".join(lines))
         self.set_busy(self.busy, own_task=self.own_task)
 
     def _show_report(self):
@@ -401,6 +404,7 @@ class ImageAdjustWindow(tk.Toplevel):
 
     def _sync_history(self):
         history = self.draft.revisions
+        self.revision_list.configure(state="normal")
         self.revision_list.delete(0, "end")
         for i, (label, state) in enumerate(history.entries):
             short = label.replace("\n", " ")[:80]
@@ -528,6 +532,10 @@ class ImageAdjustWindow(tk.Toplevel):
                     self._display_language = "英語"
                     self.reload(rebuild=True)
             elif operation == "generate":
+                if self.instruction.get("1.0", "end-1c").strip():
+                    if not messagebox.askyesno("未反映の修正指示",
+                            "修正指示を反映せず、現在のプロンプトで生成しますか？", parent=self):
+                        return
                 self.on_action(operation, fixed_seed=self.fixed_seed.get())
             else:
                 self.on_action(operation)

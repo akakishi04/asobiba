@@ -2004,6 +2004,7 @@ class Application:
         if operation in ("regenerate", "camera", "model", "route", "edit", "edit_generate") and hasattr(self, "image_reasoning"):
             draft.controller.config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
         self._adjust_operation = operation
+        self._adjust_edit_applied = False
         self._set_busy({"generate": "画像調整: 生成中", "model": "画像調整: モデル変更中",
                         "route": "画像調整: 方式変更中"}.get(operation, "画像調整: プロンプト編集中"))
         usage = {"action": "adjust_" + operation, "mode": "image",
@@ -2014,9 +2015,9 @@ class Application:
         elif operation == "edit_generate":
             def edit_generate():
                 draft.apply_adjustment(kwargs["instruction"], visual=kwargs["visual"])
-                # Publish the successful edit before generation. If ComfyUI
-                # fails, retain this reviewed plan and do not apply it twice.
-                self.messages.put(("image_adjust_changed", "edit"))
+                # Refresh the Tk form only after the worker finishes. During
+                # generation the draft may temporarily hold a randomized seed.
+                self._adjust_edit_applied = True
                 return draft.generate_variant(fixed_seed=kwargs["fixed_seed"])
             self._launch_generation(edit_generate, done_event="image_adjust_generated",
                                     cancel_as_progress=True, usage=usage)
@@ -3200,8 +3201,13 @@ class Application:
         if comparison is not None and comparison.winfo_exists():
             comparison.set_busy(False)
         self.review.finish()
+        adjustment_applied = (self._adjust_operation == "edit_generate" and
+                              getattr(self, "_adjust_edit_applied", False))
         self._adjust_operation = None
+        self._adjust_edit_applied = False
         if getattr(self, "adjust_window", None) is not None:
+            if adjustment_applied:
+                self.adjust_window.show_prompt_change("edit")
             self.adjust_window.set_busy(False)
             self.adjust_window.set_models(tuple(self._image_choices.values()), getattr(self, "_registered_models", ()))
         if hasattr(self, "project_workspace"):

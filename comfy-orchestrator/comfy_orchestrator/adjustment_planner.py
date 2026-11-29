@@ -101,9 +101,12 @@ def validate_report(value):
 def report_text(report):
     if not report:
         return "修正指示を反映すると、LLMの修正計画を日本語で確認できます。"
+    from .generation_form import WORKFLOW_NAMES
     lines = [
+        "直近の修正計画（作成時の条件）",
         "修正指示: " + report["instruction"],
-        "調整方式: " + report["mode"] + (" / 画像認識あり" if report["observation"] else " / 画像認識なし"),
+        "調整方式: " + WORKFLOW_NAMES.get(report["mode"], report["mode"]) +
+        (" / 画像認識あり" if report["observation"] else " / 画像認識なし"),
     ]
     if report["observation"]:
         lines.append("認識対象: " + report["source_name"])

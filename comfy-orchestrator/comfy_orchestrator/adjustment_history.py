@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
+from pathlib import Path
 
 from .parameters import OrchestratorError
 
@@ -18,7 +19,7 @@ class AdjustmentState:
     parameters: dict
     assets: dict
     context: dict
-    base_image: object
+    base_image: Path
     base_name: str
     report: dict | None
 
