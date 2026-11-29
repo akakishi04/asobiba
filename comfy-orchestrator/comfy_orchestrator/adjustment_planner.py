@@ -10,7 +10,7 @@ import base64
 from pathlib import Path
 
 from .parameters import OrchestratorError
-from .prompt_inference import check_cancel, structured_payload, read_json_reply, token_policy_description
+from .prompt_inference import check_cancel, structured_payload, request_compatible, token_policy_description
 
 
 OBSERVATION_FIELDS = {
@@ -71,11 +71,11 @@ def observe_source(client, instance, source, *, progress=None, cancel_event=None
     ]
     if progress:
         progress("画像調整: 基準画像を認識中（画像入力API） / " + token_policy_description(client))
-    reply = _request(client.settings, "/v1/chat/completions", structured_payload(
+    payload = structured_payload(
         instance, [{"role": "system", "content": system}, {"role": "user", "content": content}],
-        "image_adjust_observation", observation_schema(), temperature=0))
-    check_cancel(cancel_event)
-    return validate_observation(read_json_reply(reply, "調整対象の画像認識"))
+        "image_adjust_observation", observation_schema(), temperature=0)
+    return request_compatible(client.settings, payload, "調整対象の画像認識", send=_request,
+                              progress=progress, cancel_event=cancel_event, validator=validate_observation)
 
 
 def report_schema():

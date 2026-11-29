@@ -8,6 +8,7 @@ from tkinter import ttk
 
 from .h3 import H3_ENCODER_LABELS
 from .structured_format import LABELS as INPUT_FORMAT_LABELS
+from .structured_output import LABELS as OUTPUT_FORMAT_LABELS
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class ConnectionVariables:
     h3_encoder_cpu: tk.Variable
     dark_mode: tk.Variable
     structured_input_format: tk.Variable | None = None
+    structured_output_format: tk.Variable | None = None
     prompt_fidelity_review: tk.Variable | None = None
 
 
@@ -77,7 +79,10 @@ class ConnectionPanel:
             ttk.Label(format_row, text="LLM構造化入力").pack(side="left", padx=(0, 6))
             ttk.Combobox(format_row, textvariable=variables.structured_input_format,
                          values=tuple(INPUT_FORMAT_LABELS.values()), state="readonly", width=18).pack(side="left")
-            ttk.Label(format_row, text="出力はJSON固定", style="Muted.TLabel").pack(side="left", padx=(8, 0))
+            if variables.structured_output_format is not None:
+                ttk.Label(format_row, text="出力形式").pack(side="left", padx=(12, 6))
+                ttk.Combobox(format_row, textvariable=variables.structured_output_format,
+                             values=tuple(OUTPUT_FORMAT_LABELS.values()), state="readonly", width=15).pack(side="left")
         if variables.prompt_fidelity_review is not None:
             ttk.Checkbutton(connection, text="画像プロンプト照合（T2I・2段階）",
                             variable=variables.prompt_fidelity_review).grid(

@@ -45,7 +45,8 @@ TOKEN_COLUMNS = ("input_tokens", "output_tokens", "reasoning_tokens", "cached_in
 REQUEST_FIELDS = ("request_id", "operation_id", "requested_at", "provider", "route",
                   "purpose", "model", "vision", "request_status", "seconds", *TOKEN_COLUMNS,
                   "structured_input_format", "structured_input_chars", "structured_input_lines",
-                  "validation_attempt", "validation_status")
+                  "validation_attempt", "validation_status",
+                  "structured_output_format", "validation_error_kind")
 OPERATION_FIELDS = ("operation_id", "group_id", "started_at", "finished_at", "action",
                     "mode", "workflow", "frames", "cuts", "operation_status", "recording_errors")
 
@@ -93,9 +94,10 @@ def inference_purpose(name):
 
 
 @contextmanager
-def inference_attempt(number):
+def inference_attempt(number, output_format=None):
     """Associate a validator outcome with the exact HTTP request, if recorded."""
-    state = {"number": number, "request_id": None, "session": None}
+    state = {"number": number, "request_id": None, "session": None,
+             "output_format": output_format}
     token = _ATTEMPT.set(state)
     try:
         yield state
@@ -103,12 +105,12 @@ def inference_attempt(number):
         _ATTEMPT.reset(token)
 
 
-def mark_validation(state, status):
+def mark_validation(state, status, error_kind=None):
     session = state.get("session")
     request_id = state.get("request_id")
     if session is not None and request_id is not None:
         try:
-            session.store._mark_validation(request_id, status)
+            session.store._mark_validation(request_id, status, error_kind)
         except Exception as exc:
             session.record_error(exc)
 
@@ -219,7 +221,8 @@ class UsageStore:
                 for name, kind in (
                     ("structured_input_format", "TEXT"), ("structured_input_chars", "INTEGER"),
                     ("structured_input_lines", "INTEGER"), ("validation_attempt", "INTEGER"),
-                    ("validation_status", "TEXT"),
+                    ("validation_status", "TEXT"), ("structured_output_format", "TEXT"),
+                    ("validation_error_kind", "TEXT"),
                 ):
                     if name not in columns:
                         try:
@@ -256,21 +259,25 @@ class UsageStore:
         request_id = uuid.uuid4().hex
         mode, chars, lines = request_metadata(payload)
         attempt = _ATTEMPT.get()
+        output_format = attempt.get("output_format") if attempt is not None else None
+        if output_format is None and _dict(_dict(payload).get("response_format")).get("type") == "json_schema":
+            output_format = "json"
         with self._connection() as con:
             con.execute("""
                 INSERT INTO llm_requests
                 (request_id, operation_id, requested_at, provider, route, purpose, model, vision, request_status,
-                 structured_input_format, structured_input_chars, structured_input_lines, validation_attempt)
-                VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?)
+                 structured_input_format, structured_input_chars, structured_input_lines, validation_attempt,
+                 structured_output_format)
+                VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?,?)
             """, (request_id, operation_id, _now(), provider, route, request_purpose(provider, payload),
                   str(model or _dict(payload).get("model") or "unknown")[:1024], int(_has_vision(payload)),
-                  mode, chars, lines, attempt["number"] if attempt is not None else None))
+                  mode, chars, lines, attempt["number"] if attempt is not None else None, output_format))
         return request_id
 
-    def _mark_validation(self, request_id, status):
+    def _mark_validation(self, request_id, status, error_kind=None):
         with self._connection() as con:
-            con.execute("UPDATE llm_requests SET validation_status=? WHERE request_id=? AND request_status='response'",
-                        (status, request_id))
+            con.execute("UPDATE llm_requests SET validation_status=?, validation_error_kind=? "
+                        "WHERE request_id=? AND request_status='response'", (status, error_kind, request_id))
 
     def _finish_request(self, request_id, status, elapsed, usage):
         with self._connection() as con:
@@ -325,20 +332,23 @@ class UsageStore:
                 "SELECT COUNT(*) FROM llm_operations WHERE operation_status='running'").fetchone()[0]
             operations = [dict(row) for row in con.execute(f"""
                 SELECT o.*, {_AGG},
-                    GROUP_CONCAT(DISTINCT r.structured_input_format) AS input_formats FROM
+                    GROUP_CONCAT(DISTINCT r.structured_input_format) AS input_formats,
+                    GROUP_CONCAT(DISTINCT r.structured_output_format) AS output_formats FROM
                     (SELECT * FROM llm_operations ORDER BY started_at DESC, operation_id DESC LIMIT ?) o
                 LEFT JOIN llm_requests r ON r.operation_id=o.operation_id
                 GROUP BY o.operation_id ORDER BY o.started_at DESC, o.operation_id DESC
             """, (limit,))]
             purposes = [dict(row) for row in con.execute(f"""
-                SELECT r.model, r.purpose, r.structured_input_format, {_AGG},
+                SELECT r.model, r.purpose, r.structured_input_format, r.structured_output_format, {_AGG},
                     SUM(r.seconds) AS seconds,
                     SUM(CASE WHEN r.validation_attempt > 1 THEN 1 ELSE 0 END) AS retries,
                     SUM(CASE WHEN r.validation_status = 'invalid' THEN 1 ELSE 0 END) AS invalid_outputs,
-                    COUNT(r.validation_status) AS validated_outputs
+                    COUNT(r.validation_status) AS validated_outputs,
+                    SUM(CASE WHEN r.validation_error_kind = 'decode' THEN 1 ELSE 0 END) AS decode_errors,
+                    SUM(CASE WHEN r.validation_error_kind = 'schema' THEN 1 ELSE 0 END) AS schema_errors
                 FROM llm_requests r
-                GROUP BY r.model, r.purpose, r.structured_input_format
-                ORDER BY r.model, r.purpose, r.structured_input_format
+                GROUP BY r.model, r.purpose, r.structured_input_format, r.structured_output_format
+                ORDER BY r.model, r.purpose, r.structured_input_format, r.structured_output_format
             """)]
         return {"total": total, "operations": operations, "purposes": purposes}
 

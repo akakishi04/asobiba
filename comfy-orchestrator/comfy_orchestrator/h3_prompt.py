@@ -444,7 +444,7 @@ def _system(workflows, settings, reference_only, *, text_only=False):
                "background or framing unless requested." if reference_only else ""))
 
 
-def interpret_single(client, text, workflows, image, progress=None):
+def interpret_single(client, text, workflows, image, progress=None, cancel_event=None):
     from .workflow_registry import H3_I2V_ID
     ref = bool(client.settings.get("_h3_reference_only", False))
     text_only = client.settings.get("_h3_text_only", False) is True
@@ -458,7 +458,8 @@ def interpret_single(client, text, workflows, image, progress=None):
         # still-image composition flag must not reject a text-only H3 model.
         client._has_visual_input = False
         instance_id = client._ensure_loaded()
-        observed = None if text_only else observe_reference(client, instance_id, image, progress)
+        _check_cancel(cancel_event)
+        observed = None if text_only else observe_reference(client, instance_id, image, progress, cancel_event)
         payload = {"request": text, "reference_observations": observed,
                    "reference_mode": "T2VA" if text_only else "Ref2VA" if ref else "I2VA",
                    "retained_seconds": seconds}
@@ -467,7 +468,7 @@ def interpret_single(client, text, workflows, image, progress=None):
         prompt = _reply(client, instance_id, _system(workflows, client.settings, ref, text_only=text_only),
                         json.dumps(payload, ensure_ascii=False), schema(ref), "h3_official_prompt",
                         lambda value: compile_prompt(value, ref, kept_frames=frames, text_only=text_only),
-                        progress)
+                        progress, cancel_event)
         return {"workflow_id": H3_I2V_ID, "parameters": {"positive_prompt": prompt}}
     finally:
         client.unload_selected(instance_id, progress)

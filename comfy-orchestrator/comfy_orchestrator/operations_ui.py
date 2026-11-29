@@ -77,6 +77,7 @@ class OperationsWindow:
         self.usage_purposes = table("モデル・用途別", (
             ("calls", "回数", 52), ("input", "Input", 85), ("output", "Output", 85),
             ("reasoning", "思考", 75), ("missing", "未計測", 60), ("retries", "再試行", 58),
+            ("decode", "復号失敗", 64), ("schema", "Schema失敗", 76),
         ))
 
     def update_usage(self, report):
@@ -105,8 +106,10 @@ class OperationsWindow:
             duration = f"{row['frames']}f" if row["frames"] is not None else ""
             if row["cuts"] is not None:
                 duration += f"/{row['cuts']}cut"
-            formats = row.get("input_formats") or ""
-            suffix = f" [{formats}]" if formats else ""
+            input_formats = row.get("input_formats") or ""
+            output_formats = row.get("output_formats") or ""
+            suffix = (f" [IN:{input_formats or '—'} / OUT:{output_formats or '—'}]"
+                      if input_formats or output_formats else "")
             tree.insert("", "end", text=f"{mode} {label}{status}{suffix}".strip(), values=(
                 when, duration, row["calls"], format_count(row, "input_tokens"),
                 format_count(row, "output_tokens"), row["missing"],
@@ -121,10 +124,14 @@ class OperationsWindow:
                 parent = tree.insert("", "end", text=model, open=True)
                 models[model] = parent
             input_format = row.get("structured_input_format")
-            purpose_label = row["purpose"] + (f" [{input_format}]" if input_format else "")
+            output_format = row.get("structured_output_format")
+            purpose_label = row["purpose"] + (
+                f" [{input_format or '—'} → {output_format or '—'}]"
+                if input_format or output_format else "")
             tree.insert(parent, "end", text=purpose_label, values=(
                 row["calls"], format_count(row, "input_tokens"), format_count(row, "output_tokens"),
                 format_count(row, "reasoning_tokens"), row["missing"], row.get("retries", 0),
+                row.get("decode_errors", 0), row.get("schema_errors", 0),
             ))
 
     def is_open(self):

@@ -199,17 +199,20 @@ def prompt_plan_schema(count: int) -> dict:
     }
 
 
-def _request_plan(settings, request_fn, instance_id, system, payload, schema, name):
-    from .prompt_inference import structured_payload, read_json_reply
-    reply = request_fn(settings, "/v1/chat/completions", structured_payload(
+def _request_plan(settings, request_fn, instance_id, system, payload, schema, name,
+                  *, progress=None, cancel_event=None):
+    from .prompt_inference import structured_payload, request_compatible
+    body = structured_payload(
         instance_id, [{"role": "system", "content": system},
                       {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
         name, schema,
-    ))
-    return read_json_reply(reply, "長尺プロンプト計画")
+    )
+    return request_compatible(settings, body, "長尺プロンプト計画", send=request_fn,
+                              progress=progress, cancel_event=cancel_event)
 
 
-def _batched_plan(settings, request_fn, instance_id, system, payload, note, check_cancel, *, batch_size):
+def _batched_plan(settings, request_fn, instance_id, system, payload, note, check_cancel, *, batch_size,
+                  cancel_event=None):
     windows = payload["timeline"]
     batches = [windows[i:i + batch_size] for i in range(0, len(windows), batch_size)]
     # Group outline into at most 12 major stages so a 300-cut timeline never
@@ -228,6 +231,7 @@ def _batched_plan(settings, request_fn, instance_id, system, payload, note, chec
         "Return shared constraints in common and one concise stage summary per group. "
         "Distribute the requested story across the full duration.",
         {**base, "timeline_groups": summaries}, prompt_plan_schema(len(groups)), "continuous_outline",
+        progress=note, cancel_event=cancel_event,
     ), len(groups))
     details = []
     for group_index, group in enumerate(groups):
@@ -248,7 +252,7 @@ def _batched_plan(settings, request_fn, instance_id, system, payload, note, chec
                  "stage_summary": outline["segments"][group_index],
                  "next_stage": outline["segments"][group_index + 1] if group_index + 1 < len(groups) else "",
                  "previous_cut": previous, "timeline": batch},
-                schema, "continuous_cut_batch",
+                schema, "continuous_cut_batch", progress=note, cancel_event=cancel_event,
             )
             if set(part) != {"segments"}:
                 raise OrchestratorError("区間別の詳細計画形式が不正です")
@@ -366,10 +370,11 @@ def plan_long_prompts(config: dict, request: str, frames: list[int], seconds: in
             result = validate_prompt_plan(_request_plan(
                 settings, _request, instance_id, system, payload,
                 prompt_plan_schema(count), "continuous_video_prompt_plan",
+                progress=note, cancel_event=cancel_event,
             ), count)
         else:
             result = _batched_plan(settings, _request, instance_id, system, payload, note, check_cancel,
-                                   batch_size=batch_size)
+                                   batch_size=batch_size, cancel_event=cancel_event)
         check_cancel()
         if key is not None:
             try:

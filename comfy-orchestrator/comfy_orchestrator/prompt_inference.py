@@ -9,6 +9,7 @@ import json
 import re
 
 from .parameters import OrchestratorError
+from . import structured_output
 
 
 IMAGE_REASONING_LABELS = {"off": "OFF", "on": "ON", "auto": "自動"}
@@ -114,9 +115,61 @@ def check_cancel(cancel_event):
         raise JobCancellationRequested("H3プロンプト計画を中止しました")
 
 
+def _read_output_reply(result, label, mode, prepared):
+    if mode == "json":
+        return read_json_reply(result, label)
+    choices = result.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message")
+    raw = message.get("content") if isinstance(message, dict) else None
+    return structured_output.decode(raw, prepared)
+
+
+def request_compatible(settings, payload, label, *, send, progress=None,
+                       cancel_event=None, validator=None):
+    """Keep legacy compatible JSON requests unchanged; enable TOON on opt-in."""
+    from types import SimpleNamespace
+    from .llm_usage import inference_attempt, mark_validation
+    mode = structured_output.selected(settings)
+    check = validator or (lambda value: value)
+    if mode == "toon":
+        meta = payload["response_format"]["json_schema"]
+        messages = payload["messages"]
+        if [item.get("role") for item in messages] != ["system", "user"]:
+            raise OrchestratorError("TOON対応の構造化メッセージ形式が不正です")
+        return request_validated(
+            SimpleNamespace(settings=settings), payload["model"], messages[0]["content"],
+            messages[1]["content"], meta["schema"], meta["name"], check,
+            progress, cancel_event, sender=send, temperature=payload["temperature"], label=label)
+    check_cancel(cancel_event)
+    with inference_attempt(1, "json") as telemetry:
+        reply = send(settings, "/v1/chat/completions", payload)
+        check_cancel(cancel_event)
+        try:
+            check_final_reply(reply, label)
+        except OrchestratorError:
+            mark_validation(telemetry, "invalid", "incomplete")
+            raise
+        kind = "decode"
+        try:
+            value = read_json_reply(reply, label)
+            kind = "domain"
+            value = check(value)
+        except OrchestratorError:
+            mark_validation(telemetry, "invalid", kind)
+            raise
+        mark_validation(telemetry, "valid")
+        return value
+
+
 def request_validated(client, instance_id, system, user_content, response_schema, name, validator, progress=None,
-           cancel_event=None, *, translation_chars=None, direct_answer=False):
+           cancel_event=None, *, translation_chars=None, direct_answer=False,
+           sender=None, temperature=None, label=None):
     from .lmstudio import _request
+    from .llm_usage import inference_attempt, inference_purpose, mark_validation
+    send = _request if sender is None else sender
+    output_mode = structured_output.selected(client.settings)
+    prepared = structured_output.prepare(response_schema) if output_mode == "toon" else None
     # Translation always opts out of reasoning when supported. Still-image
     # planning and rewriting use the user preference; video stays unchanged.
     translating = translation_chars is not None
@@ -124,7 +177,8 @@ def request_validated(client, instance_id, system, user_content, response_schema
     reasoning = ("off" if "off" in getattr(client, "_reasoning_options", ()) else None) if translating else (
         image_reasoning_option(client) if direct_answer else None)
     native = reasoning is not None
-    label = name if direct_answer else "H3 " + name
+    label = label or (name if direct_answer else "H3 " + name)
+    actual_temperature = (0.0 if translating else 0.2) if temperature is None else temperature
     if translating:
         # Keep direct translation and reasoning-off policy, but do not impose
         # an output limit derived from source character count.
@@ -138,25 +192,26 @@ def request_validated(client, instance_id, system, user_content, response_schema
                    "\nAnswer directly. Return only the completed JSON; no analysis or alternatives.")
         if progress:
             progress(f"画像プロンプト: {image_reasoning_description(client)} / {budget}")
-    if native:
+    if output_mode == "toon":
+        system += structured_output.policy(response_schema)
+        if progress:
+            progress(f"LLM出力: TOON（{name} / 厳格デコード・Schema検証）")
+    elif native:
         # The native API has no response_format; validate the actual final
         # answer against the host contract instead of trusting model text.
         system += ("\nRequired JSON schema (return an object matching it):\n" +
                    json.dumps(response_schema, ensure_ascii=False))
-    from .llm_usage import inference_attempt, mark_validation
     feedback = ""
     for attempt in range(2):
         check_cancel(cancel_event)
-        with inference_attempt(attempt + 1) as telemetry:
+        with inference_attempt(attempt + 1, output_mode) as telemetry, inference_purpose(name):
             try:
                 if native:
-                    from .llm_usage import inference_purpose
-                    with inference_purpose(name):
-                        reply = _request(client.settings, "/api/v1/chat", {
-                            "model": instance_id, "system_prompt": system + feedback,
-                            "input": user_content, "stream": False, "store": False,
-                            "reasoning": reasoning, "temperature": 0.0 if translating else 0.2,
-                        })
+                    reply = send(client.settings, "/api/v1/chat", {
+                        "model": instance_id, "system_prompt": system + feedback,
+                        "input": user_content, "stream": False, "store": False,
+                        "reasoning": reasoning, "temperature": actual_temperature,
+                    })
                     output = reply.get("output")
                     if not isinstance(output, list):
                         raise OrchestratorError("LM Studioのnative chat応答形式が不正です")
@@ -171,16 +226,19 @@ def request_validated(client, instance_id, system, user_content, response_schema
                     # Do not use reasoning as the answer. Accept only a complete
                     # JSON object, optionally inside a single whole-output fence.
                     fenced = re.fullmatch(r"\s*\x60{3}(?:json)?\s*(.*?)\s*\x60{3}\s*", content, re.S | re.I)
-                    if fenced:
+                    if fenced and output_mode == "json":
                         content = fenced.group(1)
                     reply = {"choices": [{"message": {"content": content,
                                                        "reasoning_content": bool(reasoning_tokens)}}]}
                 else:
-                    reply = _request(client.settings, "/v1/chat/completions", structured_payload(
+                    payload = structured_payload(
                         instance_id, [{"role": "system", "content": system + feedback},
                                       {"role": "user", "content": user_content}], name, response_schema,
-                        temperature=0.0 if translating else 0.2,
-                    ))
+                        temperature=actual_temperature,
+                    )
+                    if output_mode == "toon":
+                        payload.pop("response_format")
+                    reply = send(client.settings, "/v1/chat/completions", payload)
             except OrchestratorError as exc:
                 raise OrchestratorError(
                     f"{label}（試行{attempt+1} / {budget}）: {exc}"
@@ -189,15 +247,21 @@ def request_validated(client, instance_id, system, user_content, response_schema
             try:
                 check_final_reply(reply, label, budget)
             except OrchestratorError:
-                mark_validation(telemetry, "invalid")
+                mark_validation(telemetry, "invalid", "incomplete")
                 raise
+            kind = "decode"
             try:
-                value = validator(read_json_reply(reply, label))
+                parsed = _read_output_reply(reply, label, output_mode, prepared)
+                kind = "domain"
+                value = validator(parsed)
             except OrchestratorError as exc:
-                mark_validation(telemetry, "invalid")
+                if isinstance(exc, structured_output.SchemaError):
+                    kind = "schema"
+                mark_validation(telemetry, "invalid", kind)
                 if attempt:
                     raise
-                feedback = "\nCorrect the invalid structured output and return the complete JSON again. Validation error: " + str(exc)[:220]
+                feedback = ("\nCorrect the invalid structured output and return the complete "
+                            + output_mode.upper() + " again. Validation error: " + str(exc)[:220])
                 if progress:
                     progress(("画像: " if direct_answer else "H3: ") + "プロンプト形式を1回修正します: " + str(exc)[:220])
             else:

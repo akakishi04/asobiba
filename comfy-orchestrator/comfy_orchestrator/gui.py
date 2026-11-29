@@ -78,7 +78,7 @@ from .history_presentation import history_request_text, history_prompt_details
 from .prompt_viewer import show_prompt_details, show_saved_character_features, show_composition_report
 from .output_views import ResultView, HistoryView, ResultActions, HistoryActions
 from .settings_ui import ConnectionPanel, ConnectionVariables, ConnectionActions
-from . import structured_format, image_prompt_quality
+from . import structured_format, structured_output, image_prompt_quality
 from .generation_view import GenerationView, GenerationVariables, GenerationActions
 from .h3_model_picker import model_choices as h3_picker_choices, select_model_key
 from .task_controller import TaskController, EventRouter
@@ -224,6 +224,7 @@ class Application:
         self.model = tk.StringVar(value="" if llm.get("model") == "SELECT_IN_GUI" else llm.get("model", ""))
         self.image_reasoning = tk.StringVar(value=IMAGE_REASONING_LABELS.get(llm.get("image_reasoning", "off"), "OFF"))
         self.structured_input_format = tk.StringVar(value=structured_format.LABELS[structured_format.selected(llm)])
+        self.structured_output_format = tk.StringVar(value=structured_output.LABELS[structured_output.selected(llm)])
         self.prompt_fidelity_review = tk.BooleanVar(value=llm.get(image_prompt_quality.KEY, image_prompt_quality.DEFAULT) == "review")
         try:
             self.camera_spec = camera_spec.normalize(options.get(camera_spec.KEY))
@@ -370,6 +371,7 @@ class Application:
                 free_comfy=self.free_comfy,
                 use_prompt_cache=self.use_prompt_cache,
                 structured_input_format=self.structured_input_format,
+                structured_output_format=self.structured_output_format,
                 prompt_fidelity_review=self.prompt_fidelity_review,
                 h3_encoder_model=self.h3_encoder_model,
                 h3_encoder_cpu=self.h3_encoder_cpu,
@@ -1679,6 +1681,8 @@ class Application:
             config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
         if hasattr(self, "structured_input_format"):
             config["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
+        if hasattr(self, "structured_output_format"):
+            config["llm"][structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         if hasattr(self, "prompt_fidelity_review"):
             config["llm"][image_prompt_quality.KEY] = "review" if self.prompt_fidelity_review.get() else "standard"
         config["llm"]["send_reference_to_llm"] = self.vision_composition.get()
@@ -1879,6 +1883,8 @@ class Application:
         settings = copy.deepcopy(self.config["llm"])
         if hasattr(self, "structured_input_format"):
             settings[structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
+        if hasattr(self, "structured_output_format"):
+            settings[structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         settings.update({
             "base_url": self.llm_url.get().strip(),
             "model": model,
@@ -1919,6 +1925,8 @@ class Application:
         settings = copy.deepcopy(self.config["llm"])
         if hasattr(self, "structured_input_format"):
             settings[structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
+        if hasattr(self, "structured_output_format"):
+            settings[structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         settings.update({
             "base_url": self.llm_url.get().strip(),
             "model": model,
@@ -2026,6 +2034,8 @@ class Application:
             cfg["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
         if hasattr(self, "structured_input_format"):
             cfg["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
+        if hasattr(self, "structured_output_format"):
+            cfg["llm"][structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         cfg["comfyui"].update(base_url=self.comfy_url.get().strip(), free_before_llm=self.free_comfy.get())
         for name in ("llm", "comfyui"):
             try:
@@ -2076,6 +2086,8 @@ class Application:
             draft.controller.config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
         if hasattr(self, "structured_input_format"):
             draft.controller.config["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
+        if hasattr(self, "structured_output_format"):
+            draft.controller.config["llm"][structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         self._adjust_operation = operation
         self._adjust_edit_applied = False
         self._set_busy({"generate": "画像調整: 生成中", "model": "画像調整: モデル変更中",
@@ -2692,6 +2704,8 @@ class Application:
         cfg["comfyui"].update(base_url=self.comfy_url.get().strip(), free_before_llm=self.free_comfy.get())
         cfg["llm"].update(base_url=self.llm_url.get().strip(), model=self.model.get().strip() or "SELECT_IN_GUI",
                           unload_after_inference=self.unload_llm.get())
+        if hasattr(self, "structured_output_format"):
+            cfg["llm"][structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         if manifest.get("profile"):
             cfg["llm"]["h3_prompt_profile"] = manifest["profile"]
         return cfg
@@ -3051,6 +3065,8 @@ class Application:
             draft.controller.config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
         if hasattr(self, "structured_input_format"):
             draft.controller.config["llm"][structured_format.KEY] = structured_format.BY_LABEL[self.structured_input_format.get()]
+        if hasattr(self, "structured_output_format"):
+            draft.controller.config["llm"][structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         if operation == "generate":
             context = draft.context
             self.review.begin(request_text=draft.request, profile=context["prompt_profile"],

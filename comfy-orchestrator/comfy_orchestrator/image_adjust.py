@@ -172,6 +172,7 @@ class ImageAdjustDraft(SinglePromptDraft):
             parameters_before=copy.deepcopy(self.parameters),
             llm_model=llm.get("model"), image_reasoning=llm.get("image_reasoning"),
             structured_input_format=llm.get("structured_input_format", "json"),
+            structured_output_format=llm.get("structured_output_format", "json"),
             **fields,
         )
         self._diagnostic_update(record)

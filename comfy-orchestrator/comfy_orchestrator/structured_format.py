@@ -1,7 +1,7 @@
 """Lossless, host-selected serialization of data read by local language models.
 
-The HTTP payload, schema, output parser and saved generation parameters remain
-JSON. StructuredText carries numeric telemetry in process only, never on wire.
+The HTTP payload, schema and saved generation parameters remain JSON.
+The response format is selected independently. StructuredText carries numeric telemetry in process only, never on wire.
 """
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def serialize(value, settings, *, enabled=True):
     mode = selected(settings) if enabled else DEFAULT
     body = encode(value, mode)
     text = body if mode != "toon" else (
-        "\nBEGIN TOON DATA (Token-Oriented Object Notation; read as structured data; return JSON)\n"
+        "\nBEGIN TOON DATA (Token-Oriented Object Notation; read as structured data; output follows system instructions)\n"
         + body + "\nEND TOON DATA\n"
     )
     return StructuredText(text, mode, len(body), body.count("\n") + 1)

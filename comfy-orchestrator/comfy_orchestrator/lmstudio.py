@@ -24,7 +24,7 @@ from .camera_spec import policy as camera_policy
 from .character_refs import observation_schema, intersection_schema, validate_images
 from .character_repair import repair_model_analysis
 from .model_runtime import record_model_event
-from .prompt_inference import (structured_payload, read_json_reply, request_validated,
+from .prompt_inference import (structured_payload, read_json_reply, request_compatible, request_validated,
                                image_reasoning_option, image_reasoning_description,
                                token_policy_description)
 from . import h3_prompt, structured_format, image_prompt_quality
@@ -213,6 +213,8 @@ class LMStudio:
         if not isinstance(self.model, str) or not self.model.strip() or self.model == "SELECT_IN_GUI":
             raise OrchestratorError("LM Studioのモデルを選択してください")
         if is_h3_context(workflows) and h3_prompt.enabled(self.settings):
+            if cancel_event is not None:
+                return h3_prompt.interpret_single(self, text, workflows, image, progress, cancel_event)
             return h3_prompt.interpret_single(self, text, workflows, image, progress)
         instance_id: str | None = None
         fidelity_review = image_prompt_quality.enabled(self.settings, workflows)
@@ -458,10 +460,8 @@ class LMStudio:
                     "comfy_visual_observation", composition_schema(),
                     temperature=0.0,
                 )
-                observed = read_json_reply(
-                    _request(self.settings, "/v1/chat/completions", observation_request),
-                    "画像観察",
-                )
+                observed = request_compatible(self.settings, observation_request, "画像観察",
+                                              send=_request, progress=progress, cancel_event=cancel_event)
                 report = format_composition_observation(observed)
                 if progress:
                     progress("【構図認識結果】\n" + report)
@@ -532,7 +532,8 @@ class LMStudio:
                     reference_role="composition_only" if self._has_visual_input and composition_only else "none",
                     progress=progress, cancel_event=cancel_event,
                 )
-            if supports_plan(workflows) and image_reasoning_option(self) is not None:
+            if supports_plan(workflows) and (image_reasoning_option(self) is not None
+                                              or self.settings.get("structured_output_format") == "toon"):
                 # Visual observations are already text. Use only the advertised
                 # reasoning capability selected by the user.
                 def validate(reply):
@@ -543,7 +544,7 @@ class LMStudio:
                     # Keep the existing host fallback for absent or invalid alternate prompts.
                     return reply
                 return request_validated(self, instance_id, system, message["content"],
-                                         schema, "comfy_plan", validate, progress,
+                                         schema, "comfy_plan", validate, progress, cancel_event,
                                          direct_answer=True)
             if supports_plan(workflows) and progress:
                 progress("画像プロンプト: " + image_reasoning_description(self) + " / " + token_policy_description(self))
@@ -551,8 +552,8 @@ class LMStudio:
                 instance_id, [{"role": "system", "content": system}, message],
                 "comfy_plan", schema,
             )
-            result = _request(self.settings, "/v1/chat/completions", request)
-            return read_json_reply(result, "生成プロンプト")
+            return request_compatible(self.settings, request, "生成プロンプト",
+                                      send=_request, progress=progress, cancel_event=cancel_event)
         finally:
             self.unload_selected(instance_id, progress)
 
@@ -584,10 +585,8 @@ class LMStudio:
                 instance_id, messages, schema_name, schema,
                 temperature=0,
             )
-            return read_json_reply(
-                _request(self.settings, "/v1/chat/completions", payload),
-                "キャラクター特徴抽出",
-            )
+            return request_compatible(self.settings, payload, "キャラクター特徴抽出",
+                                      send=_request, progress=progress)
 
         try:
             info("LM Studio: キャラ参照用の画像対応モデルをロード")
@@ -790,10 +789,8 @@ class LMStudio:
                 },
                 temperature=0,
             )
-            answer = read_json_reply(
-                _request(self.settings, "/v1/chat/completions", payload),
-                "キャラ説明の自然文修正",
-            )
+            answer = request_compatible(self.settings, payload, "キャラ説明の自然文修正",
+                                        send=_request, progress=progress)
             return normalize_approved(answer.get("description_ja"))
         finally:
             self.unload_selected(instance_id, progress, label="LM Studio: キャラ説明の修正後にモデルをアンロード")
