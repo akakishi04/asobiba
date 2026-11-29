@@ -26,7 +26,8 @@ class ImageAdjustmentTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.store = HistoryStore(self.root)
         self.config = core.load_config(CONFIG)
-        self.controller = Mock(config=self.config, cancel_event=threading.Event(), journal=None)
+        self.controller = Mock(config=self.config, cancel_event=threading.Event(), journal=None,
+                               history_store=self.store)
         self.image = self.store.outputs / "first.png"
         self.image.write_bytes(b"first")
         self.other = self.store.outputs / "other.png"
@@ -49,6 +50,80 @@ class ImageAdjustmentTests(unittest.TestCase):
     def completed(self, draft, image=None, **changes):
         return {"status": "completed", "workflow_id": draft.workflow_id,
                 "parameters": {**draft.parameters, **changes}}, [image or self.other], "result-id"
+
+    def diagnostics(self, draft):
+        folder = self.store.data / "image_adjustments" / draft.group_id
+        return [json.loads(path.read_text(encoding="utf-8")) for path in folder.glob("*.json")]
+
+    def test_diagnostic_plan_and_generation_survive_window_close(self):
+        draft = self.draft()
+        observation = {key: "観察" for key in adjustment_planner.OBSERVATION_FIELDS}
+        reply = {"tags": {"positive_prompt": "green tree", "negative_prompt": "bad"},
+                 "natural": {"positive_prompt": "A green tree.", "negative_prompt": "Avoid blur."},
+                 "report": {"preserve": [], "change": ["木を緑に"], "remove": []}}
+
+        def rewrite(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+            return validate(reply)
+
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)), \
+                patch.object(adjustment_planner, "observe_source", return_value=observation), \
+                patch.object(image_prompts, "request_validated", side_effect=rewrite):
+            draft.apply_adjustment("木を緑に", visual=True)
+        self.controller.generate_prepared.side_effect = lambda request, workflow, params, **kw: (
+            {"status": "completed", "workflow_id": workflow, "parameters": params,
+             "job_id": "test-job", "prompt_id": "test-prompt"}, [self.other], "result-id")
+        with patch("comfy_orchestrator.image_adjust.secrets.randbits", return_value=4321):
+            draft.generate_variant(fixed_seed=False)
+        self.assertEqual(draft.parameters["seed"], 19)
+        draft.close()
+        records = {row["operation"]: row for row in self.diagnostics(draft)}
+        plan, generation = records["plan"], records["generate"]
+        self.assertEqual(plan["status"], "completed")
+        self.assertEqual(plan["instruction"], "木を緑に")
+        self.assertEqual(plan["observation"], observation)
+        self.assertEqual(plan["parameters_before"]["positive_prompt"], "tree")
+        self.assertEqual(plan["parameters_after"]["positive_prompt"], "green tree")
+        self.assertEqual(plan["source_history_id"], draft.source_history_id)
+        self.assertEqual(len(plan["baseline"]["sha256"]), 64)
+        self.assertEqual(generation["plan_id"], plan["operation_id"])
+        self.assertEqual(generation["parameters_before"]["seed"], 4321)
+        self.assertEqual(generation["history_id"], "result-id")
+        self.assertEqual(generation["job_id"], "test-job")
+        self.assertEqual(generation["outputs"], [self.other.name])
+
+    def test_diagnostic_retains_observation_when_rewrite_fails(self):
+        draft = self.draft()
+        before = AdjustmentState.capture(draft)
+        observation = {key: "観察" for key in adjustment_planner.OBSERVATION_FIELDS}
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)), \
+                patch.object(adjustment_planner, "observe_source", return_value=observation), \
+                patch.object(image_prompts, "request_validated", side_effect=core.OrchestratorError("bad rewrite")):
+            with self.assertRaisesRegex(core.OrchestratorError, "bad rewrite"):
+                draft.apply_adjustment("木を緑に", visual=True)
+        self.assertEqual(AdjustmentState.capture(draft), before)
+        row, = self.diagnostics(draft)
+        self.assertEqual(row["phase"], "rewrite")
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["observation"], observation)
+        self.assertIn("bad rewrite", row["error"]["message"])
+
+    def test_diagnostic_generation_failure_and_cancellation(self):
+        from comfy_orchestrator.jobs import JobCancellationRequested
+        draft = self.draft()
+        for error in (core.OrchestratorError("generation failed"), JobCancellationRequested("cancel")):
+            self.controller.generate_prepared.side_effect = error
+            with self.assertRaises(type(error)):
+                draft.generate_variant()
+        self.assertEqual({row["status"] for row in self.diagnostics(draft)}, {"failed", "cancelled"})
+
+    def test_diagnostic_io_failure_does_not_block_generation(self):
+        draft = self.draft()
+        self.controller.generate_prepared.return_value = self.completed(draft)
+        with patch.object(draft.diagnostics, "write", side_effect=OSError("disk full")):
+            completed = draft.generate_variant()
+        self.assertEqual(completed[2], "result-id")
+        self.assertTrue(any("診断ログの保存に失敗" in str(call)
+                            for call in self.controller.note.call_args_list))
 
     def test_initial_inputs_are_frozen_and_workflow_is_not_changed(self):
         source = self.root / "source.png"

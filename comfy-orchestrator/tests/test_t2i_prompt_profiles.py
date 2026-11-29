@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from comfy_orchestrator import core, gui, lmstudio, prompt_profiles
+from comfy_orchestrator import core, gui, lmstudio, prompt_profiles, image_prompts
 from comfy_orchestrator.history import HistoryStore
 
 
@@ -150,8 +150,17 @@ class PromptProfileTests(unittest.TestCase):
     def test_comparable_profiles_keep_request_schema_and_temperature(self):
         enhanced, logs = self._one_interpret("illustrious_v2")
         baseline, legacy_logs = self._one_interpret("legacy")
+        # Paired-format conditioning is now common to both profiles. Keep the
+        # historical base policy intact, and compare only the opt-in profile.
+        shared_policy = image_prompts.dual_policy(self.t2i)
+        self.assertTrue(shared_policy)
         self.assertEqual(
-            baseline["messages"][0]["content"], LEGACY_SYSTEM
+            baseline["messages"][0]["content"], LEGACY_SYSTEM + shared_policy
+        )
+        self.assertEqual(
+            enhanced["messages"][0]["content"],
+            prompt_profiles.apply_t2i_profile(LEGACY_SYSTEM, self.t2i, "illustrious_v2")
+            + shared_policy,
         )
         self.assertIn(
             "waiIllustrious SDXL v1.7", enhanced["messages"][0]["content"]

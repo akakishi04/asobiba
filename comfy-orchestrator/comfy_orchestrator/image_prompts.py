@@ -406,7 +406,7 @@ ADJUSTMENT_POLICY = (
 )
 
 
-def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False):
+def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False, on_observation=None):
     """Reconstruct both prompt representations from the latest requested change.
 
     The dedicated camera editor and other callers retain the exact-patch route.
@@ -530,6 +530,8 @@ def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False):
                 client, instance, draft.base_image, progress=draft.controller.note,
                 cancel_event=draft.controller.cancel_event)
             payload["visual_observation"] = observation
+            if on_observation is not None:
+                on_observation(observation)
         return request_validated(
             client, instance, system, json.dumps(payload, ensure_ascii=False), schema,
             "image_adjust_rewrite", validate, draft.controller.note,

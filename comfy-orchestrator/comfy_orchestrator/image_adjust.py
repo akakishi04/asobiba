@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 
 from .input_snapshot import copy_frozen_asset
 from .adjustment_history import AdjustmentHistory, AdjustmentState
+from .adjustment_diagnostics import AdjustmentDiagnostics, image_identity
+from .jobs import JobCancellationRequested
 from . import image_prompts, camera_spec
 from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL,
                              ImageModelChoice, defaults_for)
@@ -150,10 +152,45 @@ class ImageAdjustDraft(SinglePromptDraft):
             draft.revisions = AdjustmentHistory(AdjustmentState.capture(draft))
             draft.group_id = uuid.uuid4().hex
             draft.source_history_id = entry.id
+            data = getattr(getattr(controller, "history_store", None), "data", None)
+            draft.diagnostics = (AdjustmentDiagnostics(data, draft.group_id, entry.id)
+                                 if isinstance(data, Path) else None)
             return draft
         except BaseException:
             temporary.cleanup()
             raise
+
+    def _diagnostic_start(self, operation, **fields):
+        if self.diagnostics is None:
+            return None
+        baseline = image_identity(self.base_image)
+        baseline["name"] = self.base_name
+        llm = self.controller.config.get("llm", {})
+        record = self.diagnostics.start(
+            operation, workflow_id=self.workflow_id, baseline=baseline,
+            inputs={key: image_identity(path) for key, path in self.assets.items()},
+            parameters_before=copy.deepcopy(self.parameters),
+            llm_model=llm.get("model"), image_reasoning=llm.get("image_reasoning"),
+            **fields,
+        )
+        self._diagnostic_update(record)
+        return record
+
+    def _diagnostic_update(self, record, **fields):
+        if record is None:
+            return
+        record.update(copy.deepcopy(fields))
+        try:
+            self.diagnostics.write(record)
+        except (OSError, ValueError, TypeError) as exc:
+            # Diagnostic I/O must not alter the generation result or Undo state.
+            self.controller.note("画像調整: 診断ログの保存に失敗: " + str(exc))
+
+    def _diagnostic_error(self, record, exc):
+        self._diagnostic_update(
+            record, status="cancelled" if isinstance(exc, JobCancellationRequested) else "failed",
+            error={"type": type(exc).__name__, "message": str(exc)[:4000]},
+        )
 
     def record_state(self, label):
         """Record committed changes only; UI text not yet applied is not history."""
@@ -266,6 +303,10 @@ class ImageAdjustDraft(SinglePromptDraft):
         if self._closed or type(visual) is not bool:
             raise OrchestratorError("画像調整の設定が不正です")
         before = AdjustmentState.capture(self)
+        diagnostic = self._diagnostic_start(
+            "plan", instruction=instruction, visual=visual,
+            phase="observation" if visual else "rewrite", observation=None,
+        )
         try:
             if self.workflow_id == I2I:
                 # The actual frozen output, not the original I2I input, is
@@ -275,15 +316,22 @@ class ImageAdjustDraft(SinglePromptDraft):
                 self.parameters = _validated(self.controller.config["workflows"],
                                              self.workflow_id, self.parameters, self.assets)
             updated, report = image_prompts.rewrite_adjustment(
-                self, instruction, with_report=True, visual=visual)
+                self, instruction, with_report=True, visual=visual,
+                on_observation=lambda value: self._diagnostic_update(
+                    diagnostic, phase="rewrite", observation=value))
             check_cancel(self.controller.cancel_event)
             self.parameters = _validated(self.controller.config["workflows"],
                                          self.workflow_id, updated, self.assets)
+            if diagnostic is not None:
+                report["diagnostic_id"] = diagnostic["operation_id"]
             self.report = report
-        except BaseException:
+        except BaseException as exc:
+            self._diagnostic_error(diagnostic, exc)
             # Preserve the model-release safety flag set by _session.
             self._restore_state(before)
             raise
+        self._diagnostic_update(diagnostic, status="completed", phase="planned",
+                                parameters_after=self.parameters, report=self.report)
         self.record_state("修正: " + instruction.strip())
         self.controller.note("画像調整: 修正計画を反映しました（生成結果への反映は未確認）")
 
@@ -432,10 +480,29 @@ class ImageAdjustDraft(SinglePromptDraft):
     def generate_variant(self, *, fixed_seed=True):
         """A random seed is chosen once, and becomes visible only on success."""
         old = self.parameters
+        diagnostic = None
         try:
             if not fixed_seed:
                 self.parameters = {**old, "seed": secrets.randbits(32)}
-            return self.generate()
+            diagnostic = self._diagnostic_start(
+                "generate", phase="generation", fixed_seed=fixed_seed,
+                plan_id=(self.report or {}).get("diagnostic_id"),
+                report=self.report,
+            )
+            completed = self.generate()
+            if diagnostic is not None:
+                result, images, history_id = completed
+                self._diagnostic_update(
+                    diagnostic, status="completed" if result.get("status") == "completed" else "not_completed",
+                    phase="returned", result_status=result.get("status"),
+                    parameters_after=result.get("parameters"), history_id=history_id,
+                    job_id=result.get("job_id"), prompt_id=result.get("prompt_id"),
+                    outputs=[Path(path).name for path in images],
+                )
+            return completed
+        except BaseException as exc:
+            self._diagnostic_error(diagnostic, exc)
+            raise
         finally:
             self.parameters = old
 

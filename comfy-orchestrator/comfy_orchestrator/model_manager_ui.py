@@ -52,7 +52,7 @@ class ModelManagerWindow(tk.Toplevel):
         self.cfg_entry.grid(row=2, column=3, sticky="w", pady=3)
         ttk.Label(form, text="空欄は系列既定。系列・入力方式は配布元の仕様を確認して指定。",
                   wraplength=650).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        self.save_button = ttk.Button(form, text="登録・更新", command=self._register)
+        self.save_button = ttk.Button(form, text="登録・更新", command=self._register_model)
         self.save_button.grid(row=3, column=3, sticky="e", pady=(4, 0))
 
         top = ttk.Frame(body)
@@ -150,7 +150,7 @@ class ModelManagerWindow(tk.Toplevel):
         self.status.set("モデル一覧を取得中")
         self.on_refresh()
 
-    def _register(self):
+    def _register_model(self):
         try:
             key = self._profile_key()
             item = registration(key, self.filename.get(),

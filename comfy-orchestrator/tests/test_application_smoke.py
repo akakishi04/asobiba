@@ -68,7 +68,7 @@ class ApplicationSmokeTests(unittest.TestCase):
                     manager.steps.set("25")
                     manager.cfg.set("3.25")
                     manager._sync_file_choice()
-                    manager._register()
+                    manager.save_button.invoke()
                     self.assertEqual(load_registrations(app._registry_path)[0].filename, custom_file)
                     key = image_key("anima", custom_file)
                     label = next(label for label, choice in app._image_choices.items() if choice.filename == key)
