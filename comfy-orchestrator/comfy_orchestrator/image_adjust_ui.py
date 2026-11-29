@@ -15,6 +15,12 @@ from .camera_ui import choose_camera
 from .prompt_viewer import show_image_prompt_formats
 from .prompt_inference import IMAGE_REASONING_LABELS
 from .image_adjust import adjustment_model_choices, model_selection_filename
+from .adjustment_planner import STRENGTH_PRESETS, report_text
+from .model_profiles import WAI_ID
+from .workflow_registry import DEFAULT_SDXL_CHECKPOINT, sdxl_checkpoint_kind
+
+ROUTE_LABELS = {"t2i": "T2I", "i2i": "I2I", "original": "元の方式"}
+ROUTE_KEYS = {value: key for key, value in ROUTE_LABELS.items()}
 
 FIELD_LABELS = {"width": "幅", "height": "高さ", "steps": "Steps", "cfg": "CFG",
                 "denoise": "Denoise", "control_strength": "ポーズ強度", "seed": "Seed"}
@@ -48,6 +54,11 @@ class ImageAdjustWindow(tk.Toplevel):
         self.result_title = tk.StringVar(master=self, value="調整結果")
         self.result_index = tk.StringVar(master=self)
         self.result_settings = tk.StringVar(master=self, value="")
+        self.route_var = tk.StringVar(master=self)
+        self.vision = tk.BooleanVar(master=self, value=True)
+        self.strength = tk.DoubleVar(master=self, value=0.53)
+        self.strength_label = tk.StringVar(master=self)
+        self._syncing_strength = False
 
         outer = ttk.Frame(self, padding=10)
         outer.pack(fill="both", expand=True)
@@ -56,7 +67,7 @@ class ImageAdjustWindow(tk.Toplevel):
         ttk.Label(footer, textvariable=status, wraplength=520).pack(side="left", fill="x", expand=True)
         self.close_button = ttk.Button(footer, text="閉じる", command=self._close)
         self.close_button.pack(side="right")
-        self.generate_button = ttk.Button(footer, text="再生成", command=lambda: self._act("generate"))
+        self.generate_button = ttk.Button(footer, text="現在の設定で生成", command=lambda: self._act("generate"))
         self.generate_button.pack(side="right", padx=6)
         self.cancel_button = ttk.Button(footer, text="中止", command=on_cancel)
         self.cancel_button.pack(side="right")
@@ -87,7 +98,7 @@ class ImageAdjustWindow(tk.Toplevel):
         self.next_button.pack(side="left")
         self.compare_button = ttk.Button(bar, text="拡大比較", command=self._compare)
         self.compare_button.pack(side="right")
-        self.adopt_button = ttk.Button(bar, text="比較基準に採用", command=lambda: self._act("adopt"))
+        self.adopt_button = ttk.Button(bar, text="この結果から続ける", command=lambda: self._act("continue"))
         self.adopt_button.pack(side="right", padx=4)
         self.result_position = -1
         ttk.Label(comparison, textvariable=self.result_settings, wraplength=680).pack(fill="x", pady=(4, 0))
@@ -105,12 +116,75 @@ class ImageAdjustWindow(tk.Toplevel):
         self.model_box = ttk.Combobox(controls, textvariable=self.checkpoint, state="readonly", width=24)
         self.model_box.pack(fill="x", pady=(0, 6))
         self.model_box.bind("<<ComboboxSelected>>", self._switch_model)
+        route_row = ttk.Frame(controls)
+        route_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(route_row, text="調整方式").pack(side="left")
+        self.route_box = ttk.Combobox(route_row, textvariable=self.route_var,
+                                     state="readonly", width=9)
+        self.route_box.pack(side="left", padx=(4, 8))
+        self.route_box.bind("<<ComboboxSelected>>", self._switch_route)
+        self.vision_box = ttk.Checkbutton(route_row, text="画像認識", variable=self.vision)
+        self.vision_box.pack(side="left")
+        self.strength_row = ttk.Frame(controls)
+        self.strength_row.pack(fill="x", pady=(0, 4))
+        strength_line = ttk.Frame(self.strength_row)
+        strength_line.pack(fill="x")
+        ttk.Label(strength_line, text="修正強度").pack(side="left")
+        ttk.Label(strength_line, textvariable=self.strength_label, width=5).pack(side="right")
+        self.strength_scale = ttk.Scale(strength_line, from_=0, to=1, variable=self.strength,
+                                        command=self._strength_changed)
+        self.strength_scale.pack(side="left", fill="x", expand=True, padx=6)
+        preset_row = ttk.Frame(self.strength_row)
+        preset_row.pack(fill="x", pady=(2, 0))
+        self.strength_buttons = []
+        for label, value in STRENGTH_PRESETS:
+            button = ttk.Button(preset_row, text=label, style="Compact.TButton",
+                                command=lambda v=value: self._set_strength(v))
+            button.pack(side="left", fill="x", expand=True, padx=(0, 3))
+            self.strength_buttons.append(button)
+        ttk.Label(controls, text="修正指示（日本語）").pack(anchor="w", pady=(2, 0))
+        self.instruction = scrolledtext.ScrolledText(controls, height=4, wrap="word",
+                                                     undo=True, font=("Meiryo UI", 11))
+        self.instruction.pack(fill="x", pady=(0, 4))
+        install_native_ime_font(self.instruction)
+        rewrite_row = ttk.Frame(controls)
+        rewrite_row.pack(fill="x", pady=(0, 6))
+        self.reasoning_box = None
+        if reasoning_variable is not None:
+            ttk.Label(rewrite_row, text="LLM思考").pack(side="left")
+            self.reasoning_box = ttk.Combobox(rewrite_row, textvariable=reasoning_variable,
+                values=tuple(IMAGE_REASONING_LABELS.values()), state="readonly", width=5)
+            self.reasoning_box.pack(side="left", padx=4)
+        self.run_edit_button = ttk.Button(rewrite_row, text="反映して生成",
+                                          command=lambda: self._act("edit_generate"))
+        self.run_edit_button.pack(side="right")
+        self.rewrite_button = ttk.Button(rewrite_row, text="反映", command=lambda: self._act("edit"))
+        self.rewrite_button.pack(side="right", padx=4)
         tabs = ttk.Notebook(controls)
         tabs.pack(fill="both", expand=True)
-        prompt, settings, sources = (ttk.Frame(tabs, padding=8) for _ in range(3))
+        review, prompt, settings, sources, history = (ttk.Frame(tabs, padding=8) for _ in range(5))
+        tabs.add(review, text="修正内容")
         tabs.add(prompt, text="プロンプト")
         tabs.add(settings, text="生成設定")
         tabs.add(sources, text="参照素材")
+        tabs.add(history, text="履歴")
+        self.tabs, self.review_tab = tabs, review
+        self.report_view = scrolledtext.ScrolledText(review, wrap="word", height=8,
+                                                     font=("Meiryo UI", 10), state="disabled")
+        self.report_view.pack(fill="both", expand=True)
+        self.revision_list = tk.Listbox(history, height=7, exportselection=False)
+        self.revision_list.pack(fill="both", expand=True)
+        self.revision_list.bind("<Double-Button-1>", lambda _e: self._act("restore_revision"))
+        history_bar = ttk.Frame(history)
+        history_bar.pack(fill="x", pady=(4, 0))
+        self.undo_button = ttk.Button(history_bar, text="元に戻す", command=lambda: self._act("undo"))
+        self.undo_button.pack(side="left")
+        self.redo_button = ttk.Button(history_bar, text="やり直す", command=lambda: self._act("redo"))
+        self.redo_button.pack(side="left", padx=4)
+        self.restore_button = ttk.Button(history_bar, text="選択を復元", command=lambda: self._act("restore_revision"))
+        self.restore_button.pack(side="right")
+        self.reset_button = ttk.Button(history, text="元画像・元設定に戻す", command=lambda: self._act("reset_original"))
+        self.reset_button.pack(anchor="e", pady=(4, 0))
         self.settings_frame = settings
         toolbar = ttk.Frame(prompt)
         toolbar.pack(fill="x", pady=(0, 6))
@@ -124,21 +198,6 @@ class ImageAdjustWindow(tk.Toplevel):
         self.apply_button.pack(side="left")
         self.formats_button = ttk.Button(toolbar, text="両形式・実行用", command=self._show_formats)
         self.formats_button.pack(side="right")
-        ttk.Label(prompt, text="修正指示（日本語）").pack(anchor="w")
-        self.instruction = scrolledtext.ScrolledText(prompt, height=3, wrap="word",
-                                                     undo=True, font=("Meiryo UI", 11))
-        self.instruction.pack(fill="x", pady=(0, 4))
-        install_native_ime_font(self.instruction)
-        rewrite_row = ttk.Frame(prompt)
-        rewrite_row.pack(fill="x", pady=(0, 6))
-        self.reasoning_box = None
-        if reasoning_variable is not None:
-            ttk.Label(rewrite_row, text="LLM思考").pack(side="left")
-            self.reasoning_box = ttk.Combobox(rewrite_row, textvariable=reasoning_variable,
-                values=tuple(IMAGE_REASONING_LABELS.values()), state="readonly", width=5)
-            self.reasoning_box.pack(side="left", padx=4)
-        self.rewrite_button = ttk.Button(rewrite_row, text="プロンプトに反映", command=lambda: self._act("regenerate"))
-        self.rewrite_button.pack(side="right")
         for key in draft.fields:
             label = ttk.Label(prompt, text=LABELS[key])
             label.pack(anchor="w")
@@ -151,10 +210,8 @@ class ImageAdjustWindow(tk.Toplevel):
         self.revert_button = ttk.Button(prompt, text="編集を戻す", command=self.reload)
         self.revert_button.pack(anchor="e")
         ttk.Label(sources, textvariable=self.input_label, justify="left", wraplength=360).pack(fill="x", pady=(0, 8))
-        self.i2i_button = ttk.Button(sources, text="比較基準を参照画像にする (I2I)",
-                                     command=lambda: self._act("i2i"))
-        self.i2i_button.pack(fill="x")
-        ttk.Label(sources, text="I2Iへ切り替えると、元のマスク・ポーズ・構図参照は引き継ぎません。",
+        # Source changes are now explicit in the always-visible route selector.
+        ttk.Label(sources, text="I2Iの修正指示では基準画像を実際の参照画像にします。",
                   wraplength=340).pack(anchor="w", pady=8)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._build_settings()
@@ -171,6 +228,8 @@ class ImageAdjustWindow(tk.Toplevel):
         for key in self.draft.numeric_fields:
             variable = tk.StringVar(master=self, value=str(self.draft.parameters[key]))
             self.numeric[key] = variable
+            if key == "denoise":
+                continue
             ttk.Label(parent, text=FIELD_LABELS[key]).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
             widget = ttk.Entry(parent, textvariable=variable)
             widget.grid(row=row, column=1, sticky="ew", pady=4)
@@ -179,6 +238,74 @@ class ImageAdjustWindow(tk.Toplevel):
         if "width" not in self.numeric:
             ttk.Label(parent, text="解像度: 参照画像に準拠").grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
         self._sync_model_picker()
+        self._sync_route_strength()
+
+    def _sync_route_strength(self):
+        route = self.draft.adjustment_route
+        routes = [ROUTE_LABELS[key] for key in ("t2i", "i2i")
+                  if (WAI_ID if key == "t2i" else "wai_i2i_basic") in self.draft.controller.config["workflows"]]
+        if route == "original" or ROUTE_LABELS[route] not in routes:
+            routes.insert(0, ROUTE_LABELS[route])
+        self.route_box.configure(values=routes)
+        self.route_var.set(ROUTE_LABELS[route])
+        if "denoise" in self.numeric:
+            if not self.strength_row.winfo_manager():
+                self.strength_row.pack(fill="x", pady=(0, 4), after=self.route_box.master)
+            self._syncing_strength = True
+            try:
+                value = float(self.numeric["denoise"].get())
+                self.strength.set(value)
+                self.strength_label.set(f"{value:.2f}")
+            finally:
+                self._syncing_strength = False
+        elif self.strength_row.winfo_manager():
+            self.strength_row.pack_forget()
+
+    def _strength_changed(self, raw):
+        if not self._syncing_strength and "denoise" in self.numeric:
+            value = float(raw)
+            self.numeric["denoise"].set(f"{value:.2f}")
+            self.strength_label.set(f"{value:.2f}")
+
+    def _set_strength(self, value):
+        if not self.busy:
+            self.strength.set(value)
+            self._strength_changed(value)
+
+    def _switch_route(self, _event=None):
+        if self.busy:
+            return
+        route = ROUTE_KEYS.get(self.route_var.get())
+        current = self.draft.adjustment_route
+        try:
+            if route == current or route not in ("t2i", "i2i"):
+                return
+            self._read()
+            checkpoint = model_selection_filename(self.draft.workflow_id, self.draft.parameters)
+            if sdxl_checkpoint_kind(checkpoint) != "illustrious":
+                options = [c for c in self.models if c.workflow_id == WAI_ID
+                           and sdxl_checkpoint_kind(c.filename) == "illustrious"]
+                if not options:
+                    raise OrchestratorError("I2I対応のSDXLモデルを導入・登録してください")
+                choice = next((c for c in options if c.filename == DEFAULT_SDXL_CHECKPOINT), options[0])
+                if not messagebox.askyesno("モデル変更",
+                        f"現在のモデルはI2I非対応です。{choice.label}に切り替えますか？",
+                        parent=self):
+                    return
+                checkpoint = choice.filename
+            if current == "original" or any(self.draft.assets.get(key) is not None
+                                             for key in ("mask_image", "pose_image", "composition_image")):
+                if not messagebox.askyesno("調整方式の変更",
+                        "元のマスク・ポーズ・構図参照を解除して切り替えますか？（履歴から復元可能）",
+                        parent=self):
+                    return
+            self.route_var.set(ROUTE_LABELS[current])
+            self.on_action("route", route=route, checkpoint=checkpoint, registrations=self.registrations)
+        except (OrchestratorError, ValueError, OSError) as exc:
+            messagebox.showwarning("画像調整", str(exc), parent=self)
+        finally:
+            if not self.busy:
+                self.route_var.set(ROUTE_LABELS[self.draft.adjustment_route])
 
     def set_models(self, models, registrations=()):
         self.models = tuple(models)
@@ -230,6 +357,8 @@ class ImageAdjustWindow(tk.Toplevel):
         camera_before = bool(self.draft.parameters.get(camera_spec.KEY))
         self.draft.apply_edits(values, {k: v.get() for k, v in self.numeric.items()},
                                self.draft.parameters.get("checkpoint_model"))
+        self.draft.record_state("手動編集")
+        self._sync_history()
         if mixed_before and not image_prompts.is_mixed(self.draft.parameters):
             self._update_prompt_labels()
             messagebox.showinfo("画像調整", "タグの直接編集により自然文を失効させました。修正指示で両形式を再構成できます。", parent=self)
@@ -253,6 +382,9 @@ class ImageAdjustWindow(tk.Toplevel):
         for key, variable in self.numeric.items():
             variable.set(str(self.draft.parameters[key]))
         self._sync_model_picker()
+        self._sync_route_strength()
+        self._sync_history()
+        self._show_report()
         self.baseline = self._values()
         self._update_prompt_labels()
         roles = (("実際の参照画像", "image"), ("マスク", "mask_image"), ("ポーズ", "pose_image"),
@@ -260,6 +392,32 @@ class ImageAdjustWindow(tk.Toplevel):
         self.input_label.set("\n".join(f"{label}: {'あり' if self.draft.assets.get(key) else 'なし'}"
                                        for label, key in roles))
         self.set_busy(self.busy, own_task=self.own_task)
+
+    def _show_report(self):
+        self.report_view.configure(state="normal")
+        self.report_view.delete("1.0", "end")
+        self.report_view.insert("1.0", report_text(self.draft.report))
+        self.report_view.configure(state="disabled")
+
+    def _sync_history(self):
+        history = self.draft.revisions
+        self.revision_list.delete(0, "end")
+        for i, (label, state) in enumerate(history.entries):
+            short = label.replace("\n", " ")[:80]
+            self.revision_list.insert("end", f"{i+1:02d}  {short} · {WORKFLOW_NAMES.get(state.workflow_id, state.workflow_id)}")
+        self.revision_list.selection_set(history.position)
+        self.revision_list.see(history.position)
+        self._history_controls()
+
+    def _history_controls(self):
+        history = self.draft.revisions
+        for widget, enabled in (
+                (self.undo_button, history.position > 0),
+                (self.redo_button, history.position < len(history.entries) - 1),
+                (self.restore_button, len(history.entries) > 1),
+                (self.reset_button, True)):
+            widget.configure(state="normal" if enabled and not self.busy else "disabled")
+        self.revision_list.configure(state="disabled" if self.busy else "normal")
 
     def _update_prompt_labels(self):
         mixed = image_prompts.is_mixed(self.draft.parameters)
@@ -287,7 +445,8 @@ class ImageAdjustWindow(tk.Toplevel):
         state = "disabled" if busy else "normal"
         for widget in (*self.editors.values(), self.generate_button, self.close_button, self.seed_box,
                        self.translate_button, self.rewrite_button, self.revert_button, self.instruction,
-                       self.formats_button):
+                       self.formats_button, self.run_edit_button, self.vision_box,
+                       self.strength_scale, *self.strength_buttons):
             widget.configure(state=state)
         self.language_box.configure(state="disabled" if busy else "readonly")
         if self.reasoning_box is not None:
@@ -299,7 +458,8 @@ class ImageAdjustWindow(tk.Toplevel):
         for key, widget in self.numeric_widgets.items():
             widget.configure(state="disabled" if busy else "readonly" if fixed and key in ("steps", "cfg") else "normal")
         self.model_box.configure(state="disabled" if busy or len(self.model_choices) < 2 else "readonly")
-        self.i2i_button.configure(state="normal" if not busy and self.draft.can_use_base_as_input() else "disabled")
+        self.route_box.configure(state="disabled" if busy else "readonly")
+        self._history_controls()
         self._result_controls()
 
     def _switch(self, _event=None):
@@ -320,20 +480,51 @@ class ImageAdjustWindow(tk.Toplevel):
         if self.busy:
             return
         try:
+            # Capture selection before reading the form, because _read updates
+            # history selection. Restoring a revision is explicit.
+            selected_revision = self.revision_list.curselection()
+            if operation in ("undo", "redo", "restore_revision", "reset_original", "continue"):
+                if operation == "continue":
+                    if not messagebox.askyesno("調整結果の採用",
+                            "選択した結果の生成条件を復元し、次の基準画像にしますか？",
+                            parent=self):
+                        return
+                    self.draft.continue_from_result(self.result_position)
+                elif operation == "reset_original":
+                    self.draft.reset_original()
+                elif operation == "restore_revision":
+                    if not selected_revision:
+                        return
+                    self.draft.move_revision(selected_revision[0])
+                else:
+                    self.draft.move_revision(self.draft.revisions.position + (-1 if operation == "undo" else 1))
+                self._display_language = "英語"
+                self.reload(rebuild=True)
+                self._show_images()
+                return
             self._read(applying=operation == "apply")
             if operation == "apply":
                 self.on_action(operation, japanese=self._values())
-            elif operation == "regenerate":
+            elif operation in ("regenerate", "edit", "edit_generate"):
                 text = self.instruction.get("1.0", "end-1c").strip()
                 if not text:
                     raise OrchestratorError("修正指示を入力してください")
-                self.on_action(operation, instruction=text)
+                if operation == "regenerate":
+                    self.on_action(operation, instruction=text)
+                else:
+                    kwargs = {"instruction": text, "visual": self.vision.get()}
+                    if operation == "edit_generate":
+                        kwargs["fixed_seed"] = self.fixed_seed.get()
+                    self.on_action(operation, **kwargs)
             elif operation == "adopt":
                 self.draft.adopt_result(self.selected_result())
+                self.draft.record_state("比較基準を変更")
+                self._sync_history()
                 self._show_images()
             elif operation == "i2i":
                 if messagebox.askyesno("I2I編集", "比較基準を実際の参照画像に変更しますか？", parent=self):
                     self.draft.use_base_as_input()
+                    self.draft.record_state("I2Iへ変更")
                     self._display_language = "英語"
                     self.reload(rebuild=True)
             elif operation == "generate":
@@ -410,22 +601,27 @@ class ImageAdjustWindow(tk.Toplevel):
         path = self.selected_result()
         self.result_title.set("調整結果 · " + path.name if path else "調整結果")
         params = self.draft.result_parameters[self.result_position] if path else {}
-        self.result_settings.set("  ·  ".join(f"{FIELD_LABELS[k]} {params[k]}" for k in
-                                 ("seed", "steps", "cfg", "denoise", "control_strength") if k in params))
+        state = self.draft.result_states[self.result_position] if path else None
+        model = (model_selection_filename(state.workflow_id, params) or WORKFLOW_NAMES.get(state.workflow_id, state.workflow_id)) if state else ""
+        fields = [f"{FIELD_LABELS[k]} {params[k]}" for k in
+                  ("seed", "steps", "cfg", "denoise", "control_strength") if k in params]
+        self.result_settings.set("  ·  ".join(([model] if model else []) + fields))
         self._preview("base", self.draft.base_image)
         self._preview("latest", path)
         self._result_controls()
 
     def show_prompt_change(self, operation):
-        if operation == "regenerate":
+        if operation in ("regenerate", "edit"):
             self.instruction.configure(state="normal")
             self.instruction.delete("1.0", "end")
             self._display_language = "英語"
-        if operation in ("camera", "model"):
+        if operation in ("camera", "model", "route"):
             self._display_language = "英語"
         if operation == "translate" and all(v is not None for v in self.draft.japanese(self.cache).values()):
             self._display_language = "日本語"
-        self.reload(rebuild=operation == "model")
+        self.reload(rebuild=operation in ("model", "route"))
+        if operation == "edit":
+            self.tabs.select(self.review_tab)
 
     def show_completed(self):
         self.result_position = len(self.draft.results) - 1

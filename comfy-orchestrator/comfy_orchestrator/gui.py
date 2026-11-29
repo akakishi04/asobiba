@@ -1999,18 +1999,27 @@ class Application:
         if self.working or self.character_analysis_running or self.single_draft is not None:
             return
         draft = self.adjust_draft
-        if draft is None or operation not in ("generate", "translate", "apply", "regenerate", "camera", "model"):
+        if draft is None or operation not in ("generate", "translate", "apply", "regenerate", "camera", "model", "route", "edit", "edit_generate"):
             return
-        if operation in ("regenerate", "camera", "model") and hasattr(self, "image_reasoning"):
+        if operation in ("regenerate", "camera", "model", "route", "edit", "edit_generate") and hasattr(self, "image_reasoning"):
             draft.controller.config["llm"]["image_reasoning"] = IMAGE_REASONING_BY_LABEL[self.image_reasoning.get()]
         self._adjust_operation = operation
-        self._set_busy({"generate": "画像調整: 生成中", "model": "画像調整: モデル変更中"}.get(
-            operation, "画像調整: プロンプト編集中"))
+        self._set_busy({"generate": "画像調整: 生成中", "model": "画像調整: モデル変更中",
+                        "route": "画像調整: 方式変更中"}.get(operation, "画像調整: プロンプト編集中"))
         usage = {"action": "adjust_" + operation, "mode": "image",
                  "workflow": draft.workflow_id, "group_id": draft.group_id}
         if operation == "generate":
             self._launch_generation(lambda: draft.generate_variant(**kwargs),
                                     done_event="image_adjust_generated", usage=usage)
+        elif operation == "edit_generate":
+            def edit_generate():
+                draft.apply_adjustment(kwargs["instruction"], visual=kwargs["visual"])
+                # Publish the successful edit before generation. If ComfyUI
+                # fails, retain this reviewed plan and do not apply it twice.
+                self.messages.put(("image_adjust_changed", "edit"))
+                return draft.generate_variant(fixed_seed=kwargs["fixed_seed"])
+            self._launch_generation(edit_generate, done_event="image_adjust_generated",
+                                    cancel_as_progress=True, usage=usage)
         else:
             cache = self.project_workspace.translation_cache
             def edit():
@@ -2018,10 +2027,17 @@ class Application:
                     draft.translate(cache)
                 elif operation == "camera":
                     draft.revise_camera(**kwargs)
+                    draft.record_state("画角変更")
                 elif operation == "model":
                     draft.switch_model(**kwargs)
+                    draft.record_state("モデル変更")
+                elif operation == "route":
+                    draft.switch_adjustment_route(**kwargs)
+                elif operation == "edit":
+                    draft.apply_adjustment(**kwargs)
                 else:
                     draft.revise(operation, cache, **kwargs)
+                    draft.record_state("プロンプト編集")
                 return operation
             self._launch_generation(edit, done_event="image_adjust_changed",
                                     cancel_as_progress=True, usage=usage)
@@ -2038,7 +2054,8 @@ class Application:
     def _on_adjust_changed(self, operation):
         if self.adjust_window is not None:
             self.adjust_window.show_prompt_change(operation)
-            self.status.set("モデルを変更しました" if operation == "model" else "プロンプトを更新しました")
+            self.status.set({"model": "モデルを変更しました", "route": "調整方式を変更しました",
+                             "edit": "修正計画を反映しました"}.get(operation, "プロンプトを更新しました"))
 
     def _close_adjust(self):
         if self.working and self._adjust_operation is not None:
