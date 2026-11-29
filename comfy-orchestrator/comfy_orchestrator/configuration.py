@@ -34,8 +34,9 @@ def load_config(path: Path) -> dict:
     if not isinstance(model, str) or not model.strip():
         raise OrchestratorError(f"{llm_key}.model にローカルで使用可能なモデル名を設定してください")
     if llm_key == "llm" and provider == "lmstudio":
-        from . import structured_format
+        from . import structured_format, image_prompt_quality
         structured_format.selected(config["llm"])
+        image_prompt_quality.normalize(config["llm"].get(image_prompt_quality.KEY, image_prompt_quality.DEFAULT))
         # LM Studio owns token settings, including for CLI callers loading an
         # old file. Do not validate or reuse obsolete host-side limits.
         config["llm"].pop("context_length", None)

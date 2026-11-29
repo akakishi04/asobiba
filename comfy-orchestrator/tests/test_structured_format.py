@@ -3,6 +3,7 @@ import csv
 import importlib.util
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,7 +90,7 @@ class StructuredFormatTests(unittest.TestCase):
             db = Path(directory) / "usage.sqlite3"
             store = UsageStore(db)
             # Exercise an old request table created before the new columns.
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("""CREATE TABLE llm_requests (
                     request_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL,
                     requested_at TEXT NOT NULL, provider TEXT NOT NULL, route TEXT NOT NULL,

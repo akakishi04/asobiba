@@ -334,6 +334,9 @@ def execute(
         # Keep the existing call signature unchanged without a confirmed
         # character sheet; offline mocks and older integrations still work.
         extra = {"character_traits": character_traits} if character_traits and not i2v_only else {}
+        from .image_prompt_quality import enabled as prompt_review_enabled
+        if prompt_review_enabled(settings, workflows):
+            extra["cancel_event"] = cancel_event
         if composition_image is not None and not i2v_only:
             plan = LMStudio(settings).interpret(
                 request, workflows, vision_reference, progress=note,

@@ -38,6 +38,10 @@ class ApplicationSmokeTests(unittest.TestCase):
                     app.structured_input_format.set("TOON")
                     self.assertEqual(app._collect_config()["llm"]["structured_input_format"], "toon")
                     app.structured_input_format.set("JSON（従来）")
+                    self.assertFalse(app.prompt_fidelity_review.get())
+                    app.prompt_fidelity_review.set(True)
+                    self.assertEqual(app._collect_config()["llm"]["image_prompt_quality"], "review")
+                    app.prompt_fidelity_review.set(False)
                     app.camera_spec = {"elevation":"low"}
                     app._sync_camera_button()
                     self.assertEqual(app._collect_config()["ui"]["camera_spec"], {"elevation":"low"})

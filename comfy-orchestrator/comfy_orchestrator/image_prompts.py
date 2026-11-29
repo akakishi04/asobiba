@@ -359,7 +359,7 @@ def revise_bundle(draft, instruction, *, camera_update=None):
         system += camera_spec.policy(old_camera)
     payload = structured_format.serialize(
         {"original_request": draft.request, "current_prompts": prompts,
-         "active_format": fmt, "instruction": instruction}, draft.controller.config.get("llm", {}))
+         "active_format": fmt, "instruction": instruction}, getattr(draft.controller, "config", {}).get("llm", {}))
 
     def validate(reply):
         if set(reply) != set(schema["required"]):
@@ -543,7 +543,7 @@ def rewrite_adjustment(draft, instruction, *, with_report=False, visual=False, o
             if on_observation is not None:
                 on_observation(observation)
         return request_validated(
-            client, instance, system, structured_format.serialize(payload, draft.controller.config.get("llm", {})), schema,
+            client, instance, system, structured_format.serialize(payload, getattr(draft.controller, "config", {}).get("llm", {})), schema,
             "image_adjust_rewrite", validate, draft.controller.note,
             draft.controller.cancel_event, direct_answer=True)
 
@@ -570,7 +570,7 @@ def complete_formats(draft):
     )
     payload = structured_format.serialize(
         {"source_format": fmt, "target_format": target, "source": source},
-        draft.controller.config.get("llm", {}))
+        getattr(draft.controller, "config", {}).get("llm", {}))
 
     def validate(reply):
         converted = camera_spec.apply_pair(pair(reply), camera, target)

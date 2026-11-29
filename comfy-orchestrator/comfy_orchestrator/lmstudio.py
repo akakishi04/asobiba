@@ -27,7 +27,7 @@ from .model_runtime import record_model_event
 from .prompt_inference import (structured_payload, read_json_reply, request_validated,
                                image_reasoning_option, image_reasoning_description,
                                token_policy_description)
-from . import h3_prompt, structured_format
+from . import h3_prompt, structured_format, image_prompt_quality
 from .prompt_profiles import (
     DEFAULT_T2I_PROFILE, T2I_PROFILE_LEGACY,
     DEFAULT_I2I_PROFILE, I2I_PROFILE_LEGACY,
@@ -208,12 +208,15 @@ class LMStudio:
         progress: Callable[[str], None] | None = None,
         reference_role: str | None = None,
         character_traits: str | None = None,
+        cancel_event=None,
     ) -> dict:
         if not isinstance(self.model, str) or not self.model.strip() or self.model == "SELECT_IN_GUI":
             raise OrchestratorError("LM Studioのモデルを選択してください")
         if is_h3_context(workflows) and h3_prompt.enabled(self.settings):
             return h3_prompt.interpret_single(self, text, workflows, image, progress)
         instance_id: str | None = None
+        fidelity_review = image_prompt_quality.enabled(self.settings, workflows)
+        observed = None
         self._has_visual_input = (
             image is not None and self.settings.get("send_reference_to_llm", False)
         )
@@ -373,7 +376,7 @@ class LMStudio:
         # Do not describe a text-only T2I request as an image-to-edit operation.
         no_image_role = (
             "none (text-to-image)" if (
-                is_t2i_context(workflows) and profile != T2I_PROFILE_LEGACY
+                fidelity_review or (is_t2i_context(workflows) and profile != T2I_PROFILE_LEGACY)
             ) else "composition of image to edit"
         )
         still_plan = bool(workflows) and all(entry.get("kind") in ("t2i", "i2i", "inpaint", "pose")
@@ -510,6 +513,25 @@ class LMStudio:
             if supports_plan(workflows):
                 system += camera_policy(self.settings.get("_camera_spec"))
             schema = extend_schema(plan_schema(workflows), workflows)
+            if fidelity_review:
+                # Both passes share one model load. The original workflow and
+                # generation settings never become editable by the reviewer.
+                if progress:
+                    progress("画像プロンプト: 精度重視 1/2 — 初稿作成")
+                def validate_candidate(reply):
+                    image_prompt_quality.candidate(reply, workflows)
+                    return reply
+                draft = request_validated(
+                    self, instance_id, system + image_prompt_quality.AUTHOR_POLICY,
+                    message["content"], schema, "comfy_plan", validate_candidate,
+                    progress, cancel_event, direct_answer=True,
+                )
+                return image_prompt_quality.review(
+                    self, instance_id, draft, workflows, request=text,
+                    character_traits=character_traits, observation=observed,
+                    reference_role="composition_only" if self._has_visual_input and composition_only else "none",
+                    progress=progress, cancel_event=cancel_event,
+                )
             if supports_plan(workflows) and image_reasoning_option(self) is not None:
                 # Visual observations are already text. Use only the advertised
                 # reasoning capability selected by the user.

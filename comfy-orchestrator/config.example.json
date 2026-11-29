@@ -644,6 +644,7 @@
     "load_timeout_seconds": 1200,
     "image_reasoning": "off",
     "structured_input_format": "json",
+    "image_prompt_quality": "standard",
     "send_reference_to_llm": false,
     "t2i_prompt_profile": "illustrious_v2",
     "i2i_prompt_profile": "preserve_edit_v1",
