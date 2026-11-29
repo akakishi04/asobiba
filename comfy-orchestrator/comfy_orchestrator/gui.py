@@ -90,6 +90,7 @@ from .single_prompt_ui import SinglePromptWindow
 from .image_adjust import ImageAdjustDraft, can_adjust, supported_workflow, image_file
 from .image_adjust_ui import ImageAdjustWindow
 from .model_profiles import (ANIMA_ID, ANIMA_BASE, T2I_ONLY, WAI_FAMILY, image_model_choices,
+                             QWEN21_ID, QWEN21_EDIT_ID, QWEN21_IDS,
                              selected_label, defaults_for)
 from .model_registry import (load_registrations, save_registrations, registered_h3_turbo,
                              parse_h3_key, registration_for_key)
@@ -286,6 +287,7 @@ class Application:
         self.checkpoint_model = tk.StringVar(value=options.get("checkpoint_model", core.DEFAULT_SDXL_CHECKPOINT))
         self.anima_model = tk.StringVar(value=options.get("anima_model", ANIMA_BASE))
         self.qwen_model = tk.StringVar(value=options.get("qwen_model", ""))
+        self.qwen21_model = tk.StringVar(value=options.get("qwen21_model", ""))
         self.qwen_steps = tk.StringVar(value=str(options.get("qwen_steps", 50)))
         self.qwen_cfg = tk.StringVar(value=str(options.get("qwen_cfg", 4)))
         self.qwen_fixed_steps = tk.StringVar(value="4")
@@ -670,7 +672,7 @@ class Application:
         installed = core.installed_model_choices(inventory, registrations)["sdxl"]
         choices = image_model_choices(self.config["workflows"], inventory, installed,
                                       self.checkpoint_model.get(), self.anima_model.get(),
-                                      registrations, self.qwen_model.get())
+                                      registrations, self.qwen_model.get(), self.qwen21_model.get())
         self._image_choices = {item.label: item for item in choices}
         adjustment = getattr(self, "adjust_window", None)
         if adjustment is not None and adjustment.winfo_exists() and not adjustment.busy:
@@ -682,7 +684,7 @@ class Application:
         box.configure(values=tuple(self._image_choices), state="readonly" if choices else "disabled")
         if self.generation_mode.get() == "image":
             label = selected_label(choices, self.workflow.get(),
-                                   self.checkpoint_model.get(), self.anima_model.get(), self.qwen_model.get())
+                                   self.checkpoint_model.get(), self.anima_model.get(), self.qwen_model.get(), self.qwen21_model.get())
             self._mode_vars["image"].set(label or self.workflow_names.get(self.workflow.get(), self.workflow.get()))
 
     def _select_image_model(self):
@@ -692,10 +694,16 @@ class Application:
             return
         has_input = any(v.get().strip() for v in (self.reference_image, self.mask_image, self.pose_image))
         turbo = choice.filename is not None and core.sdxl_checkpoint_kind(choice.filename) == "turbo"
-        if has_input and (choice.workflow_id in T2I_ONLY or turbo):
+        if has_input and ((choice.workflow_id in T2I_ONLY and choice.workflow_id != QWEN21_ID) or turbo):
             messagebox.showwarning("モデル選択", "このモデルはT2I専用です。参照画像・マスク・ポーズを解除してください。")
             self._refresh_image_picker()
             return
+        if choice.workflow_id == QWEN21_ID and (self.mask_image.get().strip() or self.pose_image.get().strip()):
+            messagebox.showwarning("モデル選択", "Qwen-Image 2.1は参照画像1枚の指示編集に対応します。マスク・ポーズを解除してください。")
+            self._refresh_image_picker()
+            return
+        if choice.workflow_id == QWEN21_ID:
+            self.qwen21_model.set(choice.filename or "")
         if choice.workflow_id == "wai_t2i_basic":
             self.checkpoint_model.set(choice.filename)
         elif choice.workflow_id == ANIMA_ID:
@@ -1290,6 +1298,8 @@ class Application:
             self.checkpoint_model.set(entry.parameters.get("checkpoint_model", core.DEFAULT_SDXL_CHECKPOINT))
         if entry.workflow_id == ANIMA_ID and hasattr(self, "anima_model"):
             self.anima_model.set(entry.parameters.get("checkpoint_model", ANIMA_BASE))
+        if entry.workflow_id in QWEN21_IDS and hasattr(self, "qwen21_model"):
+            self.qwen21_model.set(entry.parameters.get("checkpoint_model", ""))
         if entry.workflow_id in core.QWEN_IDS and hasattr(self, "qwen_steps"):
             if entry.workflow_id == core.QWEN_T2I_ID:
                 if hasattr(self, "qwen_model"):
@@ -1666,7 +1676,7 @@ class Application:
                     key for key, label in core.H3_PERFORMANCE_LABELS.items() if label == self.h3_performance.get())
         for name in ("video_size", "video_frames", "video_fps", "h3_size", "h3_duration",
                      "hunyuan_size", "hunyuan_frames", "hunyuan_steps",
-                     "checkpoint_model", "anima_model", "qwen_model", "qwen_steps", "qwen_cfg"):
+                     "checkpoint_model", "anima_model", "qwen_model", "qwen21_model", "qwen_steps", "qwen_cfg"):
             if hasattr(self, name):
                 config["ui"][name] = getattr(self, name).get()
             elif name in self.config.get("ui", {}):
@@ -2468,6 +2478,9 @@ class Application:
                 overrides = core.h3_text_model_options(overrides)
             if selected == core.QWEN_T2I_ID and hasattr(self, "qwen_model") and self.qwen_model.get():
                 overrides["checkpoint_model"] = self.qwen_model.get()
+                core.split_checkpoint_option(overrides, {selected})
+            if selected in QWEN21_IDS and self.qwen21_model.get():
+                overrides["checkpoint_model"] = self.qwen21_model.get()
                 core.split_checkpoint_option(overrides, {selected})
             if selected == ANIMA_ID:
                 overrides["checkpoint_model"] = self.anima_model.get()

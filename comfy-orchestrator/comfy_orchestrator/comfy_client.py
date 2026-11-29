@@ -155,7 +155,7 @@ class ComfyUI:
                     "MiniMaxH3AddGuide", "ImageBatch",
                     "HunyuanVideo15ImageToVideo", "CLIPVisionEncode", "ModelSamplingSD3",
                     "VAEDecodeAudio", "CreateVideo", "SaveVideo",
-                    "ModelSamplingAuraFlow", "EmptySD3LatentImage", "BlockSparseAttention"}
+                    "ModelSamplingAuraFlow", "EmptySD3LatentImage", "BlockSparseAttention", "TextEncodeQwenImage21"}
         for class_type in sorted(required | set(loaders)):
             if not any(n.get("class_type") == class_type for n in workflow.values()):
                 continue

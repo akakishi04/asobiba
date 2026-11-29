@@ -5,7 +5,7 @@ These functions depend on configuration and values, not the Tk event loop.
 from __future__ import annotations
 
 from .parameters import OrchestratorError, check_param
-from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY
+from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY, QWEN21_ID, QWEN21_EDIT_ID, QWEN21_IDS
 from .workflow_registry import (
     compatible_workflows,
     VIDEO_KINDS,
@@ -92,6 +92,11 @@ def resolve_generation_workflow(
 ) -> str | None:
     """Route still images automatically; video requires an explicit selection."""
     registered = config.get("workflows", {})
+    if chosen in QWEN21_IDS and chosen in registered:
+        if has_mask or has_pose:
+            return None
+        target = QWEN21_EDIT_ID if has_image else QWEN21_ID
+        return target if target in registered else None
     if chosen in T2I_ONLY and chosen in registered:
         # Do not silently switch a selected T2I-only model to SDXL on image input.
         return chosen
@@ -138,6 +143,8 @@ WORKFLOW_NAMES = {
     NETA_ID: "画像生成 · Neta Lumina",
     QWEN_T2I_ID: "画像生成 · Qwen-Image 2512",
     QWEN_LIGHTNING_ID: "画像生成 · Qwen-Image 2512 (4 Steps)",
+    QWEN21_ID: "画像生成 · Qwen-Image 2.1",
+    QWEN21_EDIT_ID: "画像編集 · Qwen-Image 2.1",
 }
 
 
@@ -212,8 +219,8 @@ def parameter_visibility(config: dict, workflow_id: str | None, custom_size: boo
         "seed": "seed" in bindings,
         "denoise": "denoise" in bindings,
         "strength": "control_strength" in bindings,
-        "t2i_profile": kind == "t2i" and not qwen and workflow_id not in (ANIMA_ID, NETA_ID),
-        "i2i_profile": kind in ("i2i", "inpaint"),
+        "t2i_profile": kind == "t2i" and not qwen and workflow_id not in (ANIMA_ID, NETA_ID, QWEN21_ID),
+        "i2i_profile": kind in ("i2i", "inpaint") and workflow_id != QWEN21_EDIT_ID,
         "h3_profile": h3,
     }
 

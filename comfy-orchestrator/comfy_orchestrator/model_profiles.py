@@ -20,9 +20,13 @@ ANIMA_VAE = "qwen_image_vae.safetensors"
 WAI_ID = "wai_t2i_basic"
 QWEN_ID = "qwen_image_2512_t2i"
 QWEN_FAST_ID = "qwen_image_2512_lightning_t2i"
+QWEN21_ID = "qwen_image_21_t2i"
+QWEN21_EDIT_ID = "qwen_image_21_edit"
+QWEN21_IDS = frozenset({QWEN21_ID, QWEN21_EDIT_ID})
+QWEN21_BASE = "qwen_image_2.1_int8_convrot.safetensors"
 WAI_FAMILY = frozenset({WAI_ID, "wai_i2i_basic", "wai_inpaint_basic",
                         "wai_pose_skeleton", "wai_pose_detect"})
-T2I_ONLY = frozenset({ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID})
+T2I_ONLY = frozenset({ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, QWEN21_ID})
 
 
 def anima_model_name(value):
@@ -55,7 +59,7 @@ class ImageModelChoice:
 
 
 def image_model_choices(workflows, inventory, sdxl_names, current_sdxl, current_anima,
-                        registrations=(), current_qwen=None):
+                        registrations=(), current_qwen=None, current_qwen21=None):
     result = []
     local = installed_registrations(inventory, registrations)
     claimed = {item.identity for item in local}
@@ -73,6 +77,14 @@ def image_model_choices(workflows, inventory, sdxl_names, current_sdxl, current_
             result.append(ImageModelChoice("Qwen · " + model_display(key), QWEN_ID, key))
     if QWEN_FAST_ID in workflows:
         result.append(ImageModelChoice("Qwen-Image 2512 · Lightning 4 Steps", QWEN_FAST_ID))
+    if QWEN21_ID in workflows:
+        result.append(ImageModelChoice("Qwen-Image 2.1 · INT8", QWEN21_ID))
+        variants = [item.keys[0] for item in local if item.spec.image_family == "qwen21"]
+        parsed = parse_image_key(current_qwen21)
+        if parsed and parsed[0] == "qwen21":
+            variants.append(current_qwen21)
+        for key in dict.fromkeys(variants):
+            result.append(ImageModelChoice("Qwen 2.1 · " + model_display(key), QWEN21_ID, key))
     if NETA_ID in workflows:
         # The official all-in-one file is a fixed Lumina2 adapter, not SDXL.
         # As with fixed Qwen workflows, preflight verifies the actual file.
@@ -88,9 +100,10 @@ def image_model_choices(workflows, inventory, sdxl_names, current_sdxl, current_
     return tuple(result)
 
 
-def selected_label(choices, workflow, sdxl, anima, qwen=None):
-    family = WAI_ID if workflow == "自動" or workflow in WAI_FAMILY else workflow
-    filename = sdxl if family == WAI_ID else anima if family == ANIMA_ID else (qwen or None) if family == QWEN_ID else None
+def selected_label(choices, workflow, sdxl, anima, qwen=None, qwen21=None):
+    family = WAI_ID if workflow == "自動" or workflow in WAI_FAMILY else QWEN21_ID if workflow in QWEN21_IDS else workflow
+    filename = (sdxl if family == WAI_ID else anima if family == ANIMA_ID else
+                (qwen or None) if family == QWEN_ID else (qwen21 or None) if family == QWEN21_ID else None)
     return next((choice.label for choice in choices
                  if choice.workflow_id == family and choice.filename == filename), None)
 

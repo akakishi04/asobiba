@@ -11,7 +11,7 @@ import json
 from .parameters import OrchestratorError, check_param
 from . import camera_spec
 from .workflow_registry import SDXL_WORKFLOW_IDS, QWEN_IDS
-from .model_profiles import ANIMA_ID, NETA_ID
+from .model_profiles import ANIMA_ID, NETA_ID, QWEN21_ID
 from .prompt_inference import request_validated, check_cancel
 
 KEY = "image_prompt_bundle"
@@ -45,7 +45,7 @@ CLOTHING_FIDELITY_POLICY = (
 
 
 def prompt_format(workflow_id):
-    return "tags" if workflow_id in SDXL_WORKFLOW_IDS | {ANIMA_ID, NETA_ID} else "natural" if workflow_id in QWEN_IDS else None
+    return "tags" if workflow_id in SDXL_WORKFLOW_IDS | {ANIMA_ID, NETA_ID} else "natural" if workflow_id in QWEN_IDS | {QWEN21_ID} else None
 
 
 def other_format(fmt):

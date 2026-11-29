@@ -10,7 +10,8 @@ import re
 from pathlib import Path
 
 from .parameters import OrchestratorError, PARAMS, check_param
-from .model_profiles import ANIMA_ID, NETA_BASE, anima_model_name, anima_models
+from .model_profiles import (ANIMA_ID, NETA_BASE, anima_model_name, anima_models,
+                             QWEN21_ID, QWEN21_EDIT_ID, QWEN21_IDS, QWEN21_BASE)
 from .model_registry import parse_image_key, model_filename, installed_registrations
 from .h3 import H3_MODELS, h3_ref2va_model_key, h3_hybrid_model_key
 
@@ -85,6 +86,8 @@ def split_checkpoint_option(parameters: dict, workflow_ids) -> tuple[dict, dict]
     manual = parse_image_key(name)
     if ids == {QWEN_T2I_ID} and manual and manual[0] == "qwen":
         return inputs, {"checkpoint_model": name}
+    if len(ids) == 1 and ids <= QWEN21_IDS and manual and manual[0] == "qwen21":
+        return inputs, {"checkpoint_model": name}
     if not ids or not ids <= SDXL_WORKFLOW_IDS or kind is None:
         raise OrchestratorError("このワークフローに対応しないSDXLチェックポイントです")
     if kind == "turbo" and ids != {"wai_t2i_basic"}:
@@ -97,6 +100,13 @@ def prepare_checkpoint_workflow(template: dict, options: dict) -> dict:
         return template
     graph = copy.deepcopy(template)
     manual = parse_image_key(options["checkpoint_model"])
+    if manual and manual[0] == "qwen21":
+        loader = graph.get("1", {})
+        if (loader.get("class_type") != "UNETLoader"
+                or loader.get("inputs", {}).get("unet_name") != QWEN21_BASE):
+            raise OrchestratorError("Qwen-Image 2.1用ローダーが見つかりません")
+        loader["inputs"]["unet_name"] = manual[1]
+        return graph
     if manual and manual[0] == "qwen":
         loader = graph.get("226", {})
         if (loader.get("class_type") != "UNETLoader"
@@ -238,7 +248,7 @@ def plan_schema(workflows: dict) -> dict:
     for name, (typ, lo, hi) in PARAMS.items():
         # Seed belongs to the user/host, not to the language model.
         # LLMs may emit negative, oversized or imprecise seed values.
-        if name == "seed" or (bool(workflows) and workflows.keys() <= HOST_VIDEO_IDS and name not in ("positive_prompt", "negative_prompt")):
+        if name == "seed" or (bool(workflows) and workflows.keys() <= HOST_VIDEO_IDS | QWEN21_IDS and name not in ("positive_prompt", "negative_prompt")):
             continue
         if any(name in entry["bindings"] for entry in workflows.values()):
             spec = {"type": typ}

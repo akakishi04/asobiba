@@ -19,6 +19,7 @@ from .http_api import _open_json
 from .llm_usage import measured_request
 from .workflow_registry import plan_schema, validate_plan, HOST_VIDEO_IDS, H3_I2V_ID, QWEN_IDS
 from .image_prompts import dual_policy, extend_schema, supports_plan, split_plan
+from .model_profiles import QWEN21_ID, QWEN21_EDIT_ID
 from .camera_spec import policy as camera_policy
 from .character_refs import observation_schema, intersection_schema, validate_images
 from .character_repair import repair_model_analysis
@@ -487,6 +488,17 @@ class LMStudio:
                     f"（応答待ち上限 {self.settings.get('inference_timeout_seconds', 1200)} 秒）"
                 )
             system += dual_policy(workflows)
+            if set(workflows) == {QWEN21_ID}:
+                system += ("\nQwen-Image 2.1: The active positive prompt must be coherent "
+                           "descriptive English, not a tag list or an editing command. "
+                           "Only describe requested visual details; do not select generation settings.")
+            elif set(workflows) == {QWEN21_EDIT_ID}:
+                system += ("\nQwen-Image 2.1 NATIVE EDIT (overrides earlier prompt rules): "
+                           "The source image is <image1>. Write a direct English edit instruction "
+                           "addressing that image, not a reconstructed description of the whole scene. "
+                           "State requested changes and what should remain unchanged. "
+                           "Do not invent visible facts or add unrequested redesigns. "
+                           "Return only supported positive_prompt and optional negative_prompt.")
             if supports_plan(workflows):
                 system += camera_policy(self.settings.get("_camera_spec"))
             schema = extend_schema(plan_schema(workflows), workflows)

@@ -12,7 +12,7 @@ from .adjustment_history import AdjustmentHistory, AdjustmentState
 from .adjustment_diagnostics import AdjustmentDiagnostics, image_identity
 from .jobs import JobCancellationRequested
 from . import image_prompts, camera_spec
-from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL,
+from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL, QWEN21_ID,
                              ImageModelChoice, defaults_for)
 from .model_registry import model_display
 from .output_collection import IMAGE_EXTENSIONS
@@ -24,7 +24,7 @@ from .workflow_registry import (
     sdxl_checkpoint_kind, split_checkpoint_option, supplied_inputs, validate_plan,
 )
 
-SUPPORTED = SDXL_WORKFLOW_IDS | QWEN_IDS | {ANIMA_ID, NETA_ID}
+SUPPORTED = SDXL_WORKFLOW_IDS | QWEN_IDS | {ANIMA_ID, NETA_ID, QWEN21_ID}
 I2I = "wai_i2i_basic"
 NUMERICAL = ("width", "height", "steps", "cfg", "denoise", "control_strength", "seed")
 
@@ -62,7 +62,7 @@ def _validated(workflows, workflow_id, parameters, assets):
         raise OrchestratorError("保存されたSeedがありません")
     _, params = validate_plan({"workflow_id": workflow_id, "parameters": params},
                               {workflow_id: workflow}, assets.get("image") is not None)
-    if workflow_id in QWEN_IDS | {NETA_ID} and any(params[k] % 16 for k in ("width", "height")):
+    if workflow_id in QWEN_IDS | {NETA_ID, QWEN21_ID} and any(params[k] % 16 for k in ("width", "height")):
         raise OrchestratorError("Qwen-Image・Neta Luminaの幅・高さは16の倍数にしてください")
     if (workflow_id == QWEN_LIGHTNING_ID or
             sdxl_checkpoint_kind(model.get("checkpoint_model")) == "turbo"):
@@ -342,7 +342,7 @@ class ImageAdjustDraft(SinglePromptDraft):
 
     @property
     def checkpoint_selectable(self):
-        return self.workflow_id in SDXL_WORKFLOW_IDS or self.workflow_id in (ANIMA_ID, QWEN_ID)
+        return self.workflow_id in SDXL_WORKFLOW_IDS or self.workflow_id in (ANIMA_ID, QWEN_ID, QWEN21_ID)
 
     def fixed_sampler(self, checkpoint=None):
         if checkpoint is None:
@@ -379,7 +379,7 @@ class ImageAdjustDraft(SinglePromptDraft):
         # Validate the adapter and geometry before doing any optional LLM work.
         if checkpoint:
             split_checkpoint_option({"checkpoint_model": checkpoint}, {target})
-        if target in QWEN_IDS | {ANIMA_ID, NETA_ID} and any(clean[k] % 16 for k in ("width", "height")):
+        if target in QWEN_IDS | {ANIMA_ID, NETA_ID, QWEN21_ID} and any(clean[k] % 16 for k in ("width", "height")):
             raise OrchestratorError("Anima・Qwen・Neta Luminaの幅と高さは16の倍数にしてください")
         missing = target_format not in bundle["prompts"] or (
             complete_missing and target in (ANIMA_ID, NETA_ID) and set(bundle["prompts"]) != set(image_prompts.FORMATS))

@@ -13,12 +13,12 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from . import image_prompts, camera_spec
 from .generation_runtime import build_template, preflight, check_cancel
 from .input_snapshot import copy_frozen_asset
-from .model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, defaults_for
+from .model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, QWEN21_ID, defaults_for
 from .parameters import OrchestratorError, check_param
 from .workflow_registry import sdxl_checkpoint_kind, split_checkpoint_option
 from .comfy_client import ComfyUI
 
-COMPARISON_IDS = frozenset({WAI_ID, ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID})
+COMPARISON_IDS = frozenset({WAI_ID, ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, QWEN21_ID})
 MAX_MODELS = 4
 POLICIES = {"recommended": "モデル推奨値", "common": "Steps・CFG共通"}
 MAX_GROUPS = 50
@@ -50,7 +50,7 @@ def prepare_targets(workflows, choices, registrations, *, width, height, seed,
         if workflow not in COMPARISON_IDS or entry.get("kind") != "t2i":
             raise OrchestratorError("比較生成は対応するT2Iモデル専用です")
         fixed = workflow == QWEN_FAST_ID or sdxl_checkpoint_kind(choice.filename) == "turbo"
-        if workflow in (QWEN_ID, QWEN_FAST_ID, ANIMA_ID, NETA_ID) and (width % 16 or height % 16):
+        if workflow in (QWEN_ID, QWEN_FAST_ID, ANIMA_ID, NETA_ID, QWEN21_ID) and (width % 16 or height % 16):
             raise OrchestratorError("Anima・Qwen・Neta Luminaを含む比較の幅と高さは16の倍数にしてください")
         defaults = defaults_for(workflows, choice, turbo=fixed, registrations=registrations)
         values = {"width": width, "height": height, "seed": seed,

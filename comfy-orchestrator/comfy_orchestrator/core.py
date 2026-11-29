@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .parameters import OrchestratorError, PARAMS, check_param
 from . import image_prompts, camera_spec
-from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY
+from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY, QWEN21_IDS
 from .model_registry import model_filename
 from .jobs import (JobJournal, JobCancellationRequested, JobExecutionFailed,
                    JobSubmissionRejected, run_job)
@@ -175,7 +175,7 @@ def execute(
     if selected_workflow is None:
         # Ordinary image generation must never switch into a costly video job.
         still = {key: entry for key, entry in workflows.items()
-                 if entry.get("kind") not in VIDEO_KINDS and key not in T2I_ONLY}
+                 if entry.get("kind") not in VIDEO_KINDS and key not in T2I_ONLY and key not in QWEN21_IDS}
         if still:
             workflows = still
     if not workflows:
@@ -355,7 +355,7 @@ def execute(
         if "seed" in plan["parameters"]:
             note("LLMが返したSeedは使用せず、GUI指定または乱数で設定します")
         plan = {**plan, "parameters": {k: v for k, v in plan["parameters"].items() if k != "seed"}}
-    if bool(workflows) and workflows.keys() <= HOST_VIDEO_IDS and isinstance(plan, dict) and isinstance(plan.get("parameters"), dict):
+    if bool(workflows) and workflows.keys() <= HOST_VIDEO_IDS | QWEN21_IDS and isinstance(plan, dict) and isinstance(plan.get("parameters"), dict):
         # Video dimensions, length, FPS and sampler settings belong to the host.
         plan = {**plan, "parameters": {
             k: v for k, v in plan["parameters"].items()

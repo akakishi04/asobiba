@@ -553,6 +553,84 @@
         "steps": 4,
         "cfg": 1
       }
+    },
+    "qwen_image_21_t2i": {
+      "kind": "t2i",
+      "description": "Qwen-Image 2.1 native text-to-image, 64-channel latent, distinct from 2512.",
+      "file": "workflows/qwen_image_21_t2i.api.json",
+      "bindings": {
+        "positive_prompt": {
+          "node": "4",
+          "input": "prompt"
+        },
+        "negative_prompt": {
+          "node": "4",
+          "input": "negative_prompt"
+        },
+        "width": {
+          "node": "5",
+          "input": "width"
+        },
+        "height": {
+          "node": "5",
+          "input": "height"
+        },
+        "steps": {
+          "node": "6",
+          "input": "steps"
+        },
+        "cfg": {
+          "node": "6",
+          "input": "cfg"
+        },
+        "seed": {
+          "node": "6",
+          "input": "seed"
+        }
+      },
+      "defaults": {
+        "negative_prompt": "",
+        "width": 1024,
+        "height": 1024,
+        "steps": 25,
+        "cfg": 1
+      }
+    },
+    "qwen_image_21_edit": {
+      "kind": "i2i",
+      "description": "Qwen-Image 2.1 native instruction editing, one reference image.",
+      "file": "workflows/qwen_image_21_edit.api.json",
+      "bindings": {
+        "positive_prompt": {
+          "node": "4",
+          "input": "prompt"
+        },
+        "negative_prompt": {
+          "node": "4",
+          "input": "negative_prompt"
+        },
+        "image": {
+          "node": "5",
+          "input": "image"
+        },
+        "steps": {
+          "node": "6",
+          "input": "steps"
+        },
+        "cfg": {
+          "node": "6",
+          "input": "cfg"
+        },
+        "seed": {
+          "node": "6",
+          "input": "seed"
+        }
+      },
+      "defaults": {
+        "negative_prompt": "",
+        "steps": 25,
+        "cfg": 1
+      }
     }
   },
   "llm": {

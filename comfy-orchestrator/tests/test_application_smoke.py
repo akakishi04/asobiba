@@ -369,7 +369,9 @@ class ApplicationSmokeTests(unittest.TestCase):
                     try:
                         panel.update_usage(usage)
                         self.assertIn("IN 123 / OUT 45", panel.usage_summary.get())
-                        self.assertEqual(len(panel.usage_operations.get_children()), 2)
+                        self.assertEqual(len(panel.usage_operations.get_children()), len(usage["operations"]))
+                        self.assertTrue(any(row["action"] == "review" and row["calls"] == 1
+                                            for row in usage["operations"]))
                         self.assertEqual(len(panel.usage_purposes.get_children()), 1)
                     finally:
                         panel.window.destroy()

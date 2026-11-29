@@ -7,7 +7,7 @@ from .parameters import OrchestratorError, check_param
 
 KEY = "camera_spec"
 IDS = frozenset({"wai_t2i_basic", "anima_t2i_basic", "qwen_image_2512_t2i",
-                 "qwen_image_2512_lightning_t2i", "neta_lumina_t2i"})
+                 "qwen_image_2512_lightning_t2i", "neta_lumina_t2i", "qwen_image_21_t2i"})
 
 # code: (Japanese label, tag/short clause, natural clause, preview geometry).
 # Left/right refer to the subject's own left/right, not the viewer's.

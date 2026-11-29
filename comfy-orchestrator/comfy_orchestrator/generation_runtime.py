@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .parameters import OrchestratorError
-from .model_profiles import ANIMA_ID, NETA_ID
+from .model_profiles import ANIMA_ID, NETA_ID, QWEN21_ID, QWEN21_IDS
 from .h3_guide import prepare_guide_workflow, validate_guide_inputs, GUIDE_LENGTHS
 from .h3 import prepare_h3_workflow, split_h3_options, prepare_h3_text_workflow
 from .workflow_registry import (H3_I2V_ID, QWEN_IDS, VIDEO_KINDS, validate_video_parameters,
@@ -28,7 +28,7 @@ def build_template(config_path, entry, workflow_id, parameters, h3_options, chec
 
     if final:
         validate_video_parameters(workflow_id, parameters)
-        if workflow_id in QWEN_IDS | {NETA_ID} and any(parameters[name] % 16 for name in ("width", "height")):
+        if workflow_id in QWEN_IDS | {NETA_ID, QWEN21_ID} and any(parameters[name] % 16 for name in ("width", "height")):
             raise OrchestratorError("Qwen-Image・Neta Luminaの幅・高さは16の倍数にしてください")
     base = Path(config_path).resolve().parent
     path = (base / entry["file"]).resolve()
@@ -46,7 +46,7 @@ def preflight(comfy, config, workflow_id, entry, template, checkpoint_options):
     kind = entry.get("kind")
     if kind == "pose":
         comfy.ensure_pose_dependencies(template)
-    if kind in VIDEO_KINDS or workflow_id in QWEN_IDS | {ANIMA_ID, NETA_ID} or checkpoint_options:
+    if kind in VIDEO_KINDS or workflow_id in QWEN_IDS | QWEN21_IDS | {ANIMA_ID, NETA_ID} or checkpoint_options:
         comfy.ensure_video_dependencies(template)
     if kind in VIDEO_KINDS:
         comfy.extend_video_timeout(config["comfyui"])

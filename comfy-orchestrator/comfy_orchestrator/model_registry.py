@@ -30,6 +30,7 @@ PROFILES = {
     "sdxl_turbo": Profile("SDXL Turbo (4 steps)", "CheckpointLoaderSimple", "sdxl", fixed_steps=4, fixed_cfg=1),
     "anima": Profile("Anima", "UNETLoader", "anima", default_steps=28),
     "qwen": Profile("Qwen-Image 2512互換", "UNETLoader", "qwen", default_steps=50),
+    "qwen21": Profile("Qwen-Image 2.1互換（native）", "UNETLoader", "qwen21", default_steps=25),
     "h3_fl2va": Profile("H3 FL2VA / T2VA", "UNETLoader", h3_modes=("opening",)),
     "h3_ref2va": Profile("H3 Ref2VA", "UNETLoader", h3_modes=("reference",)),
     "h3_euler_fl2va": Profile("H3 Turbo内蔵 Euler 8step / FL2VA", "UNETLoader",
