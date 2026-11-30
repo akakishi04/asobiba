@@ -38,6 +38,8 @@ class StructuredOutputConfigTests(unittest.TestCase):
     def test_output_default_independent_of_input_and_cache(self):
         self.assertEqual(so.selected({sf.KEY: "toon"}), "json")
         self.assertEqual(so.selected({so.KEY: "toon"}), "toon")
+        self.assertEqual(so.selected({so.KEY: "toon_recover"}), "toon_recover")
+        self.assertEqual(so.wire_format({so.KEY: "toon_recover"}), "toon")
         self.assertEqual(sf.selected({so.KEY: "toon"}), "json")
         with self.assertRaises(core.OrchestratorError):
             so.selected({so.KEY: "compact_json"})
@@ -106,6 +108,107 @@ class StructuredOutputTests(unittest.TestCase):
                 with self.assertRaises(core.OrchestratorError):
                     request_validated(client, "i", "system", "request", SCHEMA, "test", lambda v:v)
                 send.assert_called_once()
+
+    def test_array_examples_and_header_only_retry(self):
+        from comfy_orchestrator import scene_constraints
+        policy = so.policy(scene_constraints.schema())
+        self.assertIn("entities[2]{id,kind,description}:", policy)
+        self.assertIn("relations[2]{from,to,kind,detail,basis}:", policy)
+        self.assertIn("requirements[2]:", policy)
+        self.assertIn("not a maximum", policy)
+        client = SimpleNamespace(settings=SETTINGS)
+        with patch.object(lmstudio, "_request", side_effect=[
+                answer("items[4]:"), answer(sf.encode(DATA, "toon"))]) as send:
+            result = request_validated(client, "i", "system", "request", SCHEMA, "array_test", lambda v: v)
+        self.assertEqual(result, DATA)
+        self.assertEqual(send.call_count, 2)
+        retry = send.call_args.args[2]["messages"][0]["content"]
+        self.assertIn("Declared length 4 but found 0", retry)
+        self.assertIn("exactly N indented data rows", retry)
+        self.assertIn("items[2]{id,label}:", retry)
+
+    def test_recovery_mode_uses_json_only_after_two_toon_format_failures(self):
+        settings = dict(SETTINGS, structured_output_format="toon_recover")
+        client = SimpleNamespace(settings=settings)
+        body = sf.serialize({"request":"blue cup"}, {sf.KEY:"compact_json"})
+        messages = []
+        with patch.object(lmstudio, "_request", side_effect=[
+                answer("items[4]:"), answer("items[4]:"), answer(json.dumps(DATA))]) as send:
+            result = request_validated(client, "i", "system", body, SCHEMA, "array_test",
+                                       lambda v: v, progress=messages.append)
+        self.assertEqual(result, DATA)
+        self.assertEqual(send.call_count, 3)
+        for call in send.call_args_list[:2]:
+            self.assertNotIn("response_format", call.args[2])
+            self.assertIn("FINAL OUTPUT FORMAT OVERRIDE", call.args[2]["messages"][0]["content"])
+        recovered = send.call_args.args[2]
+        self.assertEqual(recovered["response_format"]["json_schema"]["schema"], SCHEMA)
+        self.assertIn("JSON RECOVERY", recovered["messages"][0]["content"])
+        self.assertNotIn("FINAL OUTPUT FORMAT OVERRIDE", recovered["messages"][0]["content"])
+        self.assertEqual(recovered["messages"][1]["content"], body)
+        self.assertEqual(client.settings[so.KEY], "toon_recover")
+        self.assertTrue(any("JSONで復旧しました" in line for line in messages))
+
+    def test_recovery_does_not_bypass_schema_or_domain_or_transport_failures(self):
+        settings = dict(SETTINGS, structured_output_format="toon_recover")
+        client = SimpleNamespace(settings=settings)
+        with patch.object(lmstudio, "_request", side_effect=[
+                answer("items[4]:"), answer("items[4]:"), answer('{"text":"missing items"}')]) as send:
+            with self.assertRaisesRegex(so.SchemaError, "JSON復旧も失敗"):
+                request_validated(client, "i", "s", "u", SCHEMA, "test", lambda v:v)
+            self.assertEqual(send.call_count, 3)
+
+        def reject(value):
+            raise core.OrchestratorError("invalid domain value")
+        with patch.object(lmstudio, "_request", return_value=answer(sf.encode(DATA,"toon"))) as send:
+            with self.assertRaisesRegex(core.OrchestratorError, "invalid domain value"):
+                request_validated(client, "i", "s", "u", SCHEMA, "test", reject)
+            self.assertEqual(send.call_count, 2)
+        for response in (answer(""), answer("items[4]:", finish_reason="length"),
+                         core.OrchestratorError("connection failed")):
+            with patch.object(lmstudio, "_request", side_effect=[response]) as send:
+                with self.assertRaises(core.OrchestratorError):
+                    request_validated(client, "i", "s", "u", SCHEMA, "test", lambda v:v)
+                send.assert_called_once()
+
+    def test_native_recovery_keeps_reasoning_route_and_validates_json(self):
+        client = SimpleNamespace(settings=dict(SETTINGS, structured_output_format="toon_recover",
+                                                image_reasoning="off"), _reasoning_options=("off",))
+        def native(text):
+            return {"output":[{"type":"message","content":text}]}
+        with patch.object(lmstudio, "_request", side_effect=[
+                native("items[4]:"), native("items[4]:"), native(json.dumps(DATA))]) as send:
+            result = request_validated(client, "i", "s", "u", SCHEMA, "test",
+                                       lambda v:v, direct_answer=True)
+        self.assertEqual(result, DATA)
+        for call in send.call_args_list:
+            self.assertEqual(call.args[1], "/api/v1/chat")
+            self.assertEqual(call.args[2]["reasoning"], "off")
+        self.assertIn("Required JSON schema", send.call_args.args[2]["system_prompt"])
+        self.assertNotIn("FINAL OUTPUT FORMAT OVERRIDE", send.call_args.args[2]["system_prompt"])
+
+    def test_recovery_records_actual_wire_format_and_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = UsageStore(Path(directory)/"usage.sqlite3")
+            settings = dict(SETTINGS, structured_output_format="toon_recover")
+            body = sf.serialize({"text":"private"}, {sf.KEY:"compact_json"})
+            payload = structured_payload("i", [{"role":"system","content":"s"},
+                                              {"role":"user","content":body}],
+                                         "recovery_test", SCHEMA)
+            with patch.object(lmstudio, "_open_json", side_effect=[
+                    answer("items[4]:"), answer("items[4]:"), answer(json.dumps(DATA))]):
+                result = store.run(lambda: request_compatible(settings,payload,"test",send=lmstudio._request),
+                                   action="review")
+            self.assertEqual(result, DATA)
+            path = store.export_csv(Path(directory)/"usage.csv")
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            rows.sort(key=lambda row: int(row["validation_attempt"]))
+            self.assertEqual([r["structured_output_format"] for r in rows], ["toon","toon","json"])
+            self.assertEqual([r["validation_status"] for r in rows], ["invalid","invalid","valid"])
+            self.assertEqual([r["validation_error_kind"] for r in rows], ["decode","decode",""])
+            self.assertTrue(all(r["purpose"] == "recovery_test" for r in rows))
+            self.assertNotIn("private", str(rows))
 
     def test_cancel_and_missing_dependency_do_not_send(self):
         event = threading.Event()

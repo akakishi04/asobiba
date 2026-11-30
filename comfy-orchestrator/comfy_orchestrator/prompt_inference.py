@@ -130,7 +130,7 @@ def request_compatible(settings, payload, label, *, send, progress=None,
     """Keep legacy compatible JSON requests unchanged; enable TOON on opt-in."""
     from types import SimpleNamespace
     from .llm_usage import inference_attempt, mark_validation
-    mode = structured_output.selected(settings)
+    mode = structured_output.wire_format(settings)
     check = validator or (lambda value: value)
     if mode == "toon":
         meta = payload["response_format"]["json_schema"]
@@ -168,8 +168,10 @@ def request_validated(client, instance_id, system, user_content, response_schema
     from .lmstudio import _request
     from .llm_usage import inference_attempt, inference_purpose, mark_validation
     send = _request if sender is None else sender
-    output_mode = structured_output.selected(client.settings)
-    prepared = structured_output.prepare(response_schema) if output_mode == "toon" else None
+    output_policy = structured_output.selected(client.settings)
+    initial_mode = structured_output.wire_format(client.settings)
+    recovery = output_policy == "toon_recover"
+    prepared = structured_output.prepare(response_schema) if initial_mode == "toon" else None
     # Translation always opts out of reasoning when supported. Still-image
     # planning and rewriting use the user preference; video stays unchanged.
     translating = translation_chars is not None
@@ -192,23 +194,27 @@ def request_validated(client, instance_id, system, user_content, response_schema
                    "\nAnswer directly. Return only the completed JSON; no analysis or alternatives.")
         if progress:
             progress(f"画像プロンプト: {image_reasoning_description(client)} / {budget}")
-    if output_mode == "toon":
-        system += structured_output.policy(response_schema)
-        if progress:
-            progress(f"LLM出力: TOON（{name} / 厳格デコード・Schema検証）")
-    elif native:
-        # The native API has no response_format; validate the actual final
-        # answer against the host contract instead of trusting model text.
-        system += ("\nRequired JSON schema (return an object matching it):\n" +
-                   json.dumps(response_schema, ensure_ascii=False))
+    # Build distinct systems so the recovery attempt never inherits a TOON
+    # serialization instruction. Preserve the native reasoning preference.
+    json_system = system
+    if native:
+        json_system += ("\nRequired JSON schema (return an object matching it):\n" +
+                        json.dumps(response_schema, ensure_ascii=False))
+    toon_system = system + structured_output.policy(response_schema) if initial_mode == "toon" else None
+    if initial_mode == "toon" and progress:
+        progress(f"LLM出力: TOON（{name} / 厳格デコード・Schema検証"
+                 + (" / JSON復旧可）" if recovery else "）"))
     feedback = ""
-    for attempt in range(2):
+    for attempt in range(3 if recovery else 2):
         check_cancel(cancel_event)
+        recovering = recovery and attempt == 2
+        output_mode = "json" if recovering else initial_mode
+        attempt_system = toon_system if output_mode == "toon" else json_system
         with inference_attempt(attempt + 1, output_mode) as telemetry, inference_purpose(name):
             try:
                 if native:
                     reply = send(client.settings, "/api/v1/chat", {
-                        "model": instance_id, "system_prompt": system + feedback,
+                        "model": instance_id, "system_prompt": attempt_system + feedback,
                         "input": user_content, "stream": False, "store": False,
                         "reasoning": reasoning, "temperature": actual_temperature,
                     })
@@ -232,7 +238,7 @@ def request_validated(client, instance_id, system, user_content, response_schema
                                                        "reasoning_content": bool(reasoning_tokens)}}]}
                 else:
                     payload = structured_payload(
-                        instance_id, [{"role": "system", "content": system + feedback},
+                        instance_id, [{"role": "system", "content": attempt_system + feedback},
                                       {"role": "user", "content": user_content}], name, response_schema,
                         temperature=actual_temperature,
                     )
@@ -252,18 +258,39 @@ def request_validated(client, instance_id, system, user_content, response_schema
             kind = "decode"
             try:
                 parsed = _read_output_reply(reply, label, output_mode, prepared)
+                if recovering:
+                    parsed = structured_output.validate_value(parsed, prepared[1], "JSON")
                 kind = "domain"
                 value = validator(parsed)
             except OrchestratorError as exc:
                 if isinstance(exc, structured_output.SchemaError):
                     kind = "schema"
                 mark_validation(telemetry, "invalid", kind)
+                if attempt == 1 and recovery and kind in ("decode", "schema"):
+                    feedback = ("\nJSON RECOVERY: The previous TOON attempts were invalid. "
+                                "Return the full answer as one valid JSON object matching the original schema. "
+                                "Do not output TOON or commentary.")
+                    if progress:
+                        progress(f"LLM出力: {name} のTOONが2回失敗。JSONで1回復旧します: " + str(exc)[:220])
+                    continue
                 if attempt:
+                    if initial_mode == "json":
+                        raise
+                    suffix = "（JSON復旧も失敗）" if recovering else (
+                        "（TOON厳格モード: 出力形式をTOON + JSON復旧またはJSONに変更できます）"
+                        if not recovery else "")
+                    if type(exc) in (OrchestratorError, structured_output.DecodeError, structured_output.SchemaError):
+                        raise type(exc)(f"{label}: {exc}{suffix}") from exc
                     raise
                 feedback = ("\nCorrect the invalid structured output and return the complete "
                             + output_mode.upper() + " again. Validation error: " + str(exc)[:220])
+                if output_mode == "toon":
+                    feedback += structured_output.retry_hint(exc)
                 if progress:
-                    progress(("画像: " if direct_answer else "H3: ") + "プロンプト形式を1回修正します: " + str(exc)[:220])
+                    progress(("画像: " if direct_answer else "H3: ") + "プロンプト形式を1回修正します"
+                             + f" [{name} / {output_mode.upper()}]: " + str(exc)[:220])
             else:
                 mark_validation(telemetry, "valid")
+                if recovering and progress:
+                    progress(f"LLM出力: {name} をJSONで復旧しました（設定は変更しません）")
                 return value

@@ -41,6 +41,8 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertEqual(app.structured_output_format.get(), "JSON（従来）")
                     app.structured_output_format.set("TOON")
                     self.assertEqual(app._collect_config()["llm"]["structured_output_format"], "toon")
+                    app.structured_output_format.set("TOON + JSON復旧")
+                    self.assertEqual(app._collect_config()["llm"]["structured_output_format"], "toon_recover")
                     self.assertEqual(app._collect_config()["llm"]["structured_input_format"], "json")
                     app.structured_output_format.set("JSON（従来）")
                     self.assertFalse(app.prompt_fidelity_review.get())

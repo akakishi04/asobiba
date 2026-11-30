@@ -82,7 +82,7 @@ class ConnectionPanel:
             if variables.structured_output_format is not None:
                 ttk.Label(format_row, text="出力形式").pack(side="left", padx=(12, 6))
                 ttk.Combobox(format_row, textvariable=variables.structured_output_format,
-                             values=tuple(OUTPUT_FORMAT_LABELS.values()), state="readonly", width=15).pack(side="left")
+                             values=tuple(OUTPUT_FORMAT_LABELS.values()), state="readonly", width=19).pack(side="left")
         if variables.prompt_fidelity_review is not None:
             ttk.Checkbutton(connection, text="画像プロンプト照合（T2I・3段階）",
                             variable=variables.prompt_fidelity_review).grid(

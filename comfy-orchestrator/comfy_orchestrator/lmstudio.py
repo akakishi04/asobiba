@@ -543,7 +543,7 @@ class LMStudio:
                     progress=progress, cancel_event=cancel_event,
                 )
             if supports_plan(workflows) and (image_reasoning_option(self) is not None
-                                              or self.settings.get("structured_output_format") == "toon"):
+                                              or self.settings.get("structured_output_format") in ("toon", "toon_recover")):
                 # Visual observations are already text. Use only the advertised
                 # reasoning capability selected by the user.
                 def validate(reply):

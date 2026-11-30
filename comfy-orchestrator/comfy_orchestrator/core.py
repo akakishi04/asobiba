@@ -335,7 +335,7 @@ def execute(
         # character sheet; offline mocks and older integrations still work.
         extra = {"character_traits": character_traits} if character_traits and not i2v_only else {}
         from .image_prompt_quality import enabled as prompt_review_enabled
-        if prompt_review_enabled(settings, workflows) or settings.get("structured_output_format") == "toon":
+        if prompt_review_enabled(settings, workflows) or settings.get("structured_output_format") in ("toon", "toon_recover"):
             extra["cancel_event"] = cancel_event
         if composition_image is not None and not i2v_only:
             plan = LMStudio(settings).interpret(
