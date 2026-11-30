@@ -5,6 +5,8 @@ facts are fallible semantic guidance, not executable generation settings.
 """
 from __future__ import annotations
 
+import copy
+
 from . import camera_spec, scene_constraints, structured_format
 from .parameters import OrchestratorError
 from .prompt_inference import check_cancel, request_validated
@@ -68,6 +70,42 @@ def validate(value, *, has_observation=False, has_approved=False):
     return value
 
 
+def normalize_intent(value, *, has_observation, has_approved):
+    """Preserve source authority when advisory facet evidence is mislabelled."""
+    if not isinstance(value, dict) or not set(FACETS) <= set(value):
+        raise OrchestratorError("視覚的意図の項目が不足しています")
+    graph, warnings = scene_constraints.normalize_graph(
+        {k: v for k, v in value.items() if k not in FACETS},
+        has_observation=has_observation, has_approved=has_approved)
+    result = {**graph}
+    for field in FACETS:
+        rows = value[field]
+        if not isinstance(rows, list) or len(rows) > 16:
+            raise OrchestratorError("視覚的意図の配列が不正です: " + field)
+        result[field] = []
+        for index, original in enumerate(rows):
+            if (not isinstance(original, dict) or set(original) != {"detail", "basis"}
+                    or not isinstance(original["detail"], str) or not original["detail"].strip()
+                    or len(original["detail"]) > 320 or original["basis"] not in scene_constraints.BASES):
+                raise OrchestratorError("視覚的意図の形式が不正です: " + field)
+            row = copy.deepcopy(original)
+            basis = row["basis"]
+            unavailable = ((basis == "observed" and not has_observation)
+                           or (basis == "approved" and not has_approved))
+            if field in ("appearance", "style") and (unavailable or basis not in ("explicit", "approved")):
+                # An unsupported appearance/style claim must not be promoted
+                # to a requirement or silently imported from a reference.
+                warnings.append(f"{field}[{index}]: 確認できない根拠 {basis} の特徴を除外")
+                scene_constraints.append_uncertainty(graph,
+                    f"An unsupported {field} annotation was omitted; use only explicit request or approved traits.")
+                continue
+            if field == "framing" and unavailable:
+                row["basis"] = "inferred"
+                warnings.append(f"{field}[{index}]: 利用できない根拠 {basis} を inferred に変更")
+            result[field].append(row)
+    return validate(result, has_observation=has_observation, has_approved=has_approved), warnings
+
+
 def plan(client, instance, *, request, character_traits, observation, reference_role,
          frame, progress=None, cancel_event=None):
     camera = camera_spec.normalize(client.settings.get("_camera_spec"))
@@ -80,12 +118,21 @@ def plan(client, instance, *, request, character_traits, observation, reference_
     check_cancel(cancel_event)
     if progress:
         progress("モデル別最適化: 共通の視覚的意図を整理")
-    data = request_validated(
-        client, instance, scene_constraints.SCENE_POLICY + POLICY,
+    has_observation = observation is not None
+    has_approved = bool(character_traits)
+
+    def canonicalize(value):
+        data, warnings = normalize_intent(value, has_observation=has_observation, has_approved=has_approved)
+        if progress:
+            for warning in warnings:
+                progress("視覚的意図 正規化: " + warning)
+        return data, warnings
+
+    data, warnings = request_validated(
+        client, instance, scene_constraints.SCENE_POLICY + POLICY
+        + scene_constraints.basis_policy(has_observation=has_observation, has_approved=has_approved),
         structured_format.serialize(context, client.settings), schema(), "image_visual_intent",
-        lambda v: validate(v, has_observation=observation is not None,
-                           has_approved=bool(character_traits)),
-        progress, cancel_event, direct_answer=True, reasoning_stage="scene")
+        canonicalize, progress, cancel_event, direct_answer=True, reasoning_stage="scene")
     check_cancel(cancel_event)
     if progress:
         progress(f"視覚的意図: 対象 {len(data['entities'])} / 関係 {len(data['relations'])} / "
@@ -94,4 +141,5 @@ def plan(client, instance, *, request, character_traits, observation, reference_
             progress("  不明・矛盾: " + text)
     return {"version": 1, "context": context,
             "scene": {k: v for k, v in data.items() if k not in FACETS},
+            "normalization_warnings": warnings,
             **{key: data[key] for key in FACETS}}

@@ -92,6 +92,46 @@ class SceneConstraintsTests(unittest.TestCase):
         self.assertTrue(any("reflection_of" in row for row in logs))
         self.assertTrue(any("推定" in row for row in logs))
 
+    def test_normalization_repairs_reversed_reflection_and_unavailable_evidence(self):
+        wrong = copy.deepcopy(GRAPH)
+        wrong["relations"][0]["basis"] = "observed"
+        wrong["relations"][1].update({"from":"p1", "to":"r1", "basis":"explicit"})
+        before = copy.deepcopy(wrong)
+        normalized, warnings = scene.normalize_graph(wrong, has_observation=False, has_approved=False)
+        self.assertEqual(wrong, before)
+        self.assertEqual(normalized["entities"], GRAPH["entities"])
+        self.assertEqual(normalized["relations"][0]["basis"], "inferred")
+        self.assertEqual(normalized["relations"][1], GRAPH["relations"][1])
+        self.assertEqual(normalized["requirements"], GRAPH["requirements"])
+        self.assertEqual(len(warnings), 2)
+        self.assertEqual(scene.validate(normalized, has_observation=False, has_approved=False), normalized)
+
+    def test_unresolved_reflection_edge_is_omitted_without_inventing_source(self):
+        wrong = copy.deepcopy(GRAPH)
+        wrong["relations"][1].update({"from":"m1", "to":"r1"})
+        normalized, warnings = scene.normalize_graph(wrong, has_observation=False, has_approved=False)
+        self.assertEqual(normalized["entities"], GRAPH["entities"])
+        self.assertEqual(normalized["relations"], [GRAPH["relations"][i] for i in (0,2,3)])
+        self.assertTrue(any("unresolved" in item for item in normalized["uncertainties"]))
+        self.assertTrue(warnings)
+        # An unknown endpoint is structural corruption, not a semantic repair.
+        wrong["relations"][0]["to"] = "nonexistent"
+        with self.assertRaises(OrchestratorError):
+            scene.normalize_graph(wrong, has_observation=False, has_approved=False)
+
+    def test_available_evidence_is_unchanged_and_policy_is_contextual(self):
+        graph = copy.deepcopy(GRAPH)
+        graph["relations"][0]["basis"] = "observed"
+        graph["relations"][3]["basis"] = "approved"
+        normalized, warnings = scene.normalize_graph(graph, has_observation=True, has_approved=True)
+        self.assertEqual(normalized, graph)
+        self.assertEqual(warnings, [])
+        absent = scene.basis_policy(has_observation=False, has_approved=False)
+        self.assertIn("No composition observation is supplied; do not use observed", absent)
+        self.assertIn("No approved character traits are supplied; do not use approved", absent)
+        present = scene.basis_policy(has_observation=True, has_approved=True)
+        self.assertIn("Allowed relation/framing basis values: explicit, inferred, approved, observed", present)
+
     def test_cancel_before_scene_request(self):
         event = threading.Event()
         event.set()

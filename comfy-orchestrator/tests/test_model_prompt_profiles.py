@@ -1,4 +1,5 @@
 """Offline visual intent and model-specific prompt compilation integration."""
+import copy
 import json
 import tempfile
 import unittest
@@ -43,6 +44,51 @@ class ModelPromptProfilesTests(unittest.TestCase):
         with self.assertRaises(core.OrchestratorError):
             visual_intent.validate(GRAPH,has_approved=False)
         self.assertEqual(set(visual_intent.schema()["required"]),set(GRAPH))
+
+    def test_normalization_does_not_invent_appearance_or_style(self):
+        raw = copy.deepcopy(GRAPH)
+        raw["relations"][0]["basis"] = "observed"
+        raw["appearance"].append({"detail":"unapproved red dress","basis":"observed"})
+        raw["style"].append({"detail":"unrequested chibi","basis":"inferred"})
+        raw["framing"][0]["basis"] = "observed"
+        result, warnings = visual_intent.normalize_intent(raw, has_observation=False, has_approved=True)
+        self.assertEqual(result["appearance"], GRAPH["appearance"])
+        self.assertEqual(result["style"], [])
+        self.assertEqual(result["framing"][0]["basis"], "inferred")
+        self.assertEqual(result["relations"][0]["basis"], "inferred")
+        self.assertEqual(len(warnings), 4)
+        self.assertTrue(any("unsupported" in text for text in result["uncertainties"]))
+        self.assertEqual(raw["appearance"][-1]["detail"], "unapproved red dress")
+        self.assertEqual(raw["relations"][0]["basis"], "observed")
+
+    def test_reported_scene_errors_are_recovered_without_an_extra_llm_request(self):
+        from types import SimpleNamespace
+        from comfy_orchestrator import scene_constraints
+        raw = copy.deepcopy(GRAPH)
+        raw["entities"].append({"id":"r1","kind":"reflection","description":"mirror image"})
+        raw["relations"][0]["basis"] = "observed"
+        raw["relations"].append({"from":"p1","to":"r1","kind":"reflection_of",
+                                  "detail":"matching appearance","basis":"explicit"})
+        client = SimpleNamespace(settings={"model":"test","structured_input_format":"compact_json",
+                                           "_camera_spec":CAMERA,"image_reasoning":"on"},
+                                 _reasoning_options=("on","off"))
+        response = {"output":[{"type":"message","content":json.dumps(raw)}]}
+        logs = []
+        with patch.object(lmstudio,"_request",return_value=response) as send:
+            result = visual_intent.plan(client,"instance",request=REQUEST,
+                                       character_traits="white hair",observation=None,reference_role="none",
+                                       frame={"width":1280,"height":720},progress=logs.append)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1],"/api/v1/chat")
+        self.assertEqual(send.call_args.args[2]["reasoning"],"on")
+        self.assertIn("No composition observation is supplied",send.call_args.args[2]["system_prompt"])
+        self.assertEqual(result["scene"]["relations"][0]["basis"],"inferred")
+        self.assertEqual((result["scene"]["relations"][1]["from"],result["scene"]["relations"][1]["to"]),
+                         ("r1","p1"))
+        self.assertEqual(len(result["normalization_warnings"]),2)
+        self.assertTrue(any("正規化" in line for line in logs))
+        scene_constraints.validate(result["scene"],has_observation=False,has_approved=True)
+        self.assertEqual(result["context"]["user_request"],REQUEST)
 
     def test_profiles_are_distinct_and_preserve_host_authority(self):
         names = [profiles.profile_for(t["workflow_id"],t["overrides"].get("checkpoint_model"))
