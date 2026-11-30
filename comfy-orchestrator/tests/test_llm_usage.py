@@ -122,6 +122,17 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(sum(r["request_status"] == "error" for r in rows), 1)
         self.assertEqual(sum(r["output_tokens"] == "" for r in rows), 2)
 
+    def test_comparison_result_status_is_not_python_return_status(self):
+        for outcome in ("completed", "error", "interrupted"):
+            manifest = {"status": outcome, "targets": []}
+            self.assertIs(self.store.run(lambda: manifest, action="image_compare",
+                                        group_id=outcome), manifest)
+        self.assertEqual({row["group_id"]: row["operation_status"]
+                          for row in self.store.report()["operations"]},
+                         {"completed": "completed", "error": "error", "interrupted": "interrupted"})
+        self.assertEqual({row["group_id"]: row["operation_status"] for row in self.rows()},
+                         {"completed": "completed", "error": "error", "interrupted": "interrupted"})
+
     def test_zero_request_operations_and_review_group_export(self):
         with patch.object(lmstudio, "_open_json", return_value=reply({"ok": True})):
             self.store.run(lambda: lmstudio._request(SETTINGS, "/v1/chat/completions", {}),

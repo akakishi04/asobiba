@@ -46,7 +46,8 @@ REQUEST_FIELDS = ("request_id", "operation_id", "requested_at", "provider", "rou
                   "purpose", "model", "vision", "request_status", "seconds", *TOKEN_COLUMNS,
                   "structured_input_format", "structured_input_chars", "structured_input_lines",
                   "validation_attempt", "validation_status",
-                  "structured_output_format", "validation_error_kind")
+                  "structured_output_format", "validation_error_kind",
+                  "reasoning_stage", "reasoning_requested", "reasoning_control")
 OPERATION_FIELDS = ("operation_id", "group_id", "started_at", "finished_at", "action",
                     "mode", "workflow", "frames", "cuts", "operation_status", "recording_errors")
 
@@ -94,10 +95,12 @@ def inference_purpose(name):
 
 
 @contextmanager
-def inference_attempt(number, output_format=None):
-    """Associate a validator outcome with the exact HTTP request, if recorded."""
+def inference_attempt(number, output_format=None, *, reasoning_stage=None,
+                      reasoning_requested=None, reasoning_control=None):
+    """Associate the validator outcome and reasoning choice with this request."""
     state = {"number": number, "request_id": None, "session": None,
-             "output_format": output_format}
+             "output_format": output_format, "reasoning_stage": reasoning_stage,
+             "reasoning_requested": reasoning_requested, "reasoning_control": reasoning_control}
     token = _ATTEMPT.set(state)
     try:
         yield state
@@ -222,7 +225,8 @@ class UsageStore:
                     ("structured_input_format", "TEXT"), ("structured_input_chars", "INTEGER"),
                     ("structured_input_lines", "INTEGER"), ("validation_attempt", "INTEGER"),
                     ("validation_status", "TEXT"), ("structured_output_format", "TEXT"),
-                    ("validation_error_kind", "TEXT"),
+                    ("validation_error_kind", "TEXT"), ("reasoning_stage", "TEXT"),
+                    ("reasoning_requested", "TEXT"), ("reasoning_control", "TEXT"),
                 ):
                     if name not in columns:
                         try:
@@ -262,16 +266,24 @@ class UsageStore:
         output_format = attempt.get("output_format") if attempt is not None else None
         if output_format is None and _dict(_dict(payload).get("response_format")).get("type") == "json_schema":
             output_format = "json"
+        stage = attempt.get("reasoning_stage") if attempt is not None else None
+        requested = attempt.get("reasoning_requested") if attempt is not None else None
+        # Only the transmitted native option is evidence of explicit control.
+        # A missing option means model default/unknown, never an implied OFF.
+        control = _dict(payload).get("reasoning") if provider == "lmstudio" and route == "/api/v1/chat" else None
+        if not isinstance(control, str):
+            control = None
         with self._connection() as con:
             con.execute("""
                 INSERT INTO llm_requests
                 (request_id, operation_id, requested_at, provider, route, purpose, model, vision, request_status,
                  structured_input_format, structured_input_chars, structured_input_lines, validation_attempt,
-                 structured_output_format)
-                VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?,?)
+                 structured_output_format, reasoning_stage, reasoning_requested, reasoning_control)
+                VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?,?)
             """, (request_id, operation_id, _now(), provider, route, request_purpose(provider, payload),
                   str(model or _dict(payload).get("model") or "unknown")[:1024], int(_has_vision(payload)),
-                  mode, chars, lines, attempt["number"] if attempt is not None else None, output_format))
+                  mode, chars, lines, attempt["number"] if attempt is not None else None, output_format,
+                  stage, requested, control))
         return request_id
 
     def _mark_validation(self, request_id, status, error_kind=None):
@@ -308,6 +320,11 @@ class UsageStore:
         try:
             result = operation()
             status = "completed"
+            # Comparison deliberately returns a manifest even when a stage/job
+            # fails, so a normal Python return is not necessarily success.
+            if action == "image_compare":
+                outcome = result.get("status") if isinstance(result, dict) else None
+                status = outcome if outcome in ("completed", "error", "interrupted") else "interrupted"
             if action == "long_plan" and isinstance(result, dict):
                 run_id = result.get("run_id")
                 if isinstance(run_id, str) and run_id:
@@ -339,7 +356,8 @@ class UsageStore:
                 GROUP BY o.operation_id ORDER BY o.started_at DESC, o.operation_id DESC
             """, (limit,))]
             purposes = [dict(row) for row in con.execute(f"""
-                SELECT r.model, r.purpose, r.structured_input_format, r.structured_output_format, {_AGG},
+                SELECT r.model, r.purpose, r.structured_input_format, r.structured_output_format,
+                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control, {_AGG},
                     SUM(r.seconds) AS seconds,
                     SUM(CASE WHEN r.validation_attempt > 1 THEN 1 ELSE 0 END) AS retries,
                     SUM(CASE WHEN r.validation_status = 'invalid' THEN 1 ELSE 0 END) AS invalid_outputs,
@@ -347,8 +365,10 @@ class UsageStore:
                     SUM(CASE WHEN r.validation_error_kind = 'decode' THEN 1 ELSE 0 END) AS decode_errors,
                     SUM(CASE WHEN r.validation_error_kind = 'schema' THEN 1 ELSE 0 END) AS schema_errors
                 FROM llm_requests r
-                GROUP BY r.model, r.purpose, r.structured_input_format, r.structured_output_format
-                ORDER BY r.model, r.purpose, r.structured_input_format, r.structured_output_format
+                GROUP BY r.model, r.purpose, r.structured_input_format, r.structured_output_format,
+                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control
+                ORDER BY r.model, r.purpose, r.structured_input_format, r.structured_output_format,
+                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control
             """)]
         return {"total": total, "operations": operations, "purposes": purposes}
 

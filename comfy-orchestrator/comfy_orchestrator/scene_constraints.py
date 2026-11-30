@@ -163,7 +163,7 @@ def plan(client, instance, *, request, character_traits, observation, reference_
         schema(), "image_scene_constraints",
         lambda value: validate(value, has_observation=observation is not None,
                                has_approved=bool(character_traits)),
-        progress, cancel_event, direct_answer=True)
+        progress, cancel_event, direct_answer=True, reasoning_stage="scene")
     check_cancel(cancel_event)
     if progress:
         progress(f"場面構造: 対象 {len(graph['entities'])} / 関係 {len(graph['relations'])}"

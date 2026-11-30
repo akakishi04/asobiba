@@ -100,7 +100,7 @@ class OperationsWindow:
                 pass
             mode = MODES.get(row["mode"], row["mode"])
             label = ACTIONS.get(row["action"], row["action"])
-            status = {"running": " (未完了)", "interrupted": " (中断)"}.get(row["operation_status"], "")
+            status = {"running": " (未完了)", "interrupted": " (中断)", "error": " (失敗)"}.get(row["operation_status"], "")
             if row["recording_errors"]:
                 status += " (記録失敗)"
             duration = f"{row['frames']}f" if row["frames"] is not None else ""
@@ -128,6 +128,13 @@ class OperationsWindow:
             purpose_label = row["purpose"] + (
                 f" [{input_format or '—'} → {output_format or '—'}]"
                 if input_format or output_format else "")
+            requested = row.get("reasoning_requested")
+            control = row.get("reasoning_control")
+            if requested or control:
+                stage = row.get("reasoning_stage")
+                stage_label = {"scene": "場面", "draft": "初稿", "review": "照合", "retry": "再試行"}.get(stage, "")
+                prefix = stage_label + " " if stage_label else ""
+                purpose_label += f" [{prefix}思考:{requested or '—'}→{control or '既定'}]"
             tree.insert(parent, "end", text=purpose_label, values=(
                 row["calls"], format_count(row, "input_tokens"), format_count(row, "output_tokens"),
                 format_count(row, "reasoning_tokens"), row["missing"], row.get("retries", 0),

@@ -9,16 +9,17 @@ import json
 import re
 
 from .parameters import OrchestratorError
-from . import structured_output
+from . import structured_output, reasoning_policy
 
 
 IMAGE_REASONING_LABELS = {"off": "OFF", "on": "ON", "auto": "自動"}
 IMAGE_REASONING_BY_LABEL = {label: key for key, label in IMAGE_REASONING_LABELS.items()}
 
 
-def image_reasoning_option(client):
+def image_reasoning_option(client, preference=None):
     """Return only an actual capability advertised by the loaded model."""
-    preference = client.settings.get("image_reasoning", "off")
+    if preference is None:
+        preference = client.settings.get("image_reasoning", "off")
     options = getattr(client, "_reasoning_options", ())
     if preference == "off":
         return "off" if "off" in options else None
@@ -32,9 +33,10 @@ def image_reasoning_option(client):
     return None
 
 
-def image_reasoning_description(client):
-    option = image_reasoning_option(client)
-    preference = client.settings.get("image_reasoning", "off")
+def image_reasoning_description(client, preference=None):
+    if preference is None:
+        preference = client.settings.get("image_reasoning", "off")
+    option = image_reasoning_option(client, preference)
     if option == "off":
         return "思考OFF（LM Studio native API）"
     if option is not None:
@@ -164,7 +166,7 @@ def request_compatible(settings, payload, label, *, send, progress=None,
 
 def request_validated(client, instance_id, system, user_content, response_schema, name, validator, progress=None,
            cancel_event=None, *, translation_chars=None, direct_answer=False,
-           sender=None, temperature=None, label=None):
+           sender=None, temperature=None, label=None, reasoning_stage=None):
     from .lmstudio import _request
     from .llm_usage import inference_attempt, inference_purpose, mark_validation
     send = _request if sender is None else sender
@@ -176,31 +178,18 @@ def request_validated(client, instance_id, system, user_content, response_schema
     # planning and rewriting use the user preference; video stays unchanged.
     translating = translation_chars is not None
     budget = token_policy_description(client)
-    reasoning = ("off" if "off" in getattr(client, "_reasoning_options", ()) else None) if translating else (
-        image_reasoning_option(client) if direct_answer else None)
-    native = reasoning is not None
+    # Resolve reasoning per attempt; a format repair need not repeat the
+    # expensive deliberation used for the original scene graph.
+    staged = reasoning_stage in ("scene", "draft", "review") and direct_answer and not translating
     label = label or (name if direct_answer else "H3 " + name)
     actual_temperature = (0.0 if translating else 0.2) if temperature is None else temperature
     if translating:
         # Keep direct translation and reasoning-off policy, but do not impose
         # an output limit derived from source character count.
         system += "\nTranslate directly. Return only the completed JSON object; no analysis, discussion or alternatives."
-        if progress:
-            method = "思考OFF（LM Studio native API）" if native else "思考OFF指定を確認できないモデル（モデル既定）"
-            progress(f"H3 {name}: {method} / {budget}")
-    if direct_answer and not translating:
-        system += ("\nReturn only the completed JSON as the final answer; no commentary outside JSON."
-                   if reasoning != "off" else
-                   "\nAnswer directly. Return only the completed JSON; no analysis or alternatives.")
-        if progress:
-            progress(f"画像プロンプト: {image_reasoning_description(client)} / {budget}")
-    # Build distinct systems so the recovery attempt never inherits a TOON
-    # serialization instruction. Preserve the native reasoning preference.
-    json_system = system
-    if native:
-        json_system += ("\nRequired JSON schema (return an object matching it):\n" +
-                        json.dumps(response_schema, ensure_ascii=False))
-    toon_system = system + structured_output.policy(response_schema) if initial_mode == "toon" else None
+    # Format instructions are constructed independently of the reasoning
+    # route, which may change between a first attempt and its repair.
+    toon_policy = structured_output.policy(response_schema) if initial_mode == "toon" else None
     if initial_mode == "toon" and progress:
         progress(f"LLM出力: TOON（{name} / 厳格デコード・Schema検証"
                  + (" / JSON復旧可）" if recovery else "）"))
@@ -209,8 +198,34 @@ def request_validated(client, instance_id, system, user_content, response_schema
         check_cancel(cancel_event)
         recovering = recovery and attempt == 2
         output_mode = "json" if recovering else initial_mode
-        attempt_system = toon_system if output_mode == "toon" else json_system
-        with inference_attempt(attempt + 1, output_mode) as telemetry, inference_purpose(name):
+        requested = ("off" if translating else
+                     reasoning_policy.preference(client.settings, reasoning_stage if staged else None, attempt)
+                     if direct_answer else None)
+        reasoning = image_reasoning_option(client, requested) if requested is not None else None
+        native = reasoning is not None
+        attempt_system = system
+        if direct_answer and not translating:
+            # A prompt hint is not a guarantee of disabled reasoning.
+            short = reasoning == "off" or (staged and requested == "off")
+            attempt_system += ("\nAnswer directly. Return only the completed JSON; no analysis or alternatives."
+                               if short else
+                               "\nReturn only the completed JSON as the final answer; no commentary outside JSON.")
+        if output_mode == "toon":
+            attempt_system += toon_policy
+        elif native:
+            attempt_system += ("\nRequired JSON schema (return an object matching it):\n" +
+                               json.dumps(response_schema, ensure_ascii=False))
+        if progress and requested is not None and (attempt == 0 or staged):
+            method = image_reasoning_description(client, requested)
+            stage_label = (reasoning_policy.STAGE_LABELS["retry" if attempt else reasoning_stage]
+                           if staged else name)
+            progress(f"画像プロンプト [{stage_label}]: {method} / {budget}" if not translating
+                     else f"H3 {name}: {method} / {budget}")
+        # Store requested and actual transmitted control separately. NULL is
+        # unknown/model default, not OFF.
+        with inference_attempt(attempt + 1, output_mode,
+                               reasoning_stage=("retry" if attempt else reasoning_stage) if staged else None,
+                               reasoning_requested=requested, reasoning_control=reasoning) as telemetry, inference_purpose(name):
             try:
                 if native:
                     reply = send(client.settings, "/api/v1/chat", {

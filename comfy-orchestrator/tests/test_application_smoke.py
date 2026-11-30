@@ -48,6 +48,11 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertFalse(app.prompt_fidelity_review.get())
                     app.prompt_fidelity_review.set(True)
                     self.assertEqual(app._collect_config()["llm"]["image_prompt_quality"], "review")
+                    self.assertEqual(app._collect_config()["llm"]["image_stage_reasoning"],
+                                     {"scene": "on", "draft": "off", "review": "off", "retry": "off"})
+                    app.image_stage_reasoning["review"].set("ON")
+                    self.assertEqual(app._collect_config()["llm"]["image_stage_reasoning"]["review"], "on")
+                    app.image_stage_reasoning["review"].set("OFF")
                     app.prompt_fidelity_review.set(False)
                     app.camera_spec = {"elevation":"low"}
                     app._sync_camera_button()

@@ -9,6 +9,7 @@ from tkinter import ttk
 from .h3 import H3_ENCODER_LABELS
 from .structured_format import LABELS as INPUT_FORMAT_LABELS
 from .structured_output import LABELS as OUTPUT_FORMAT_LABELS
+from . import reasoning_policy
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class ConnectionVariables:
     structured_input_format: tk.Variable | None = None
     structured_output_format: tk.Variable | None = None
     prompt_fidelity_review: tk.Variable | None = None
+    image_stage_reasoning: dict[str, tk.Variable] | None = None
 
 
 @dataclass(frozen=True)
@@ -87,8 +89,26 @@ class ConnectionPanel:
             ttk.Checkbutton(connection, text="画像プロンプト照合（T2I・3段階）",
                             variable=variables.prompt_fidelity_review).grid(
                 row=5, column=0, columnspan=2, sticky="w", pady=(2, 2))
+        if variables.image_stage_reasoning is not None:
+            stage_row = ttk.Frame(connection)
+            stage_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 2))
+            ttk.Label(stage_row, text="3段階の思考").grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 8))
+            stage_boxes = []
+            for index, (stage, label) in enumerate(reasoning_policy.STAGE_LABELS.items()):
+                ttk.Label(stage_row, text=label).grid(row=0, column=index+1, sticky="w", padx=(0, 6))
+                box = ttk.Combobox(stage_row, textvariable=variables.image_stage_reasoning[stage],
+                                   values=tuple(reasoning_policy.LABELS.values()), width=8, state="readonly")
+                box.grid(row=1, column=index+1, sticky="w", padx=(0, 6))
+                stage_boxes.append(box)
+            def sync_stages(*_args):
+                enabled = variables.prompt_fidelity_review is not None and variables.prompt_fidelity_review.get()
+                for box in stage_boxes:
+                    box.configure(state="readonly" if enabled else "disabled")
+            if variables.prompt_fidelity_review is not None:
+                variables.prompt_fidelity_review.trace_add("write", sync_stages)
+            sync_stages()
         settings_actions = ttk.Frame(connection)
-        settings_actions.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        settings_actions.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         ttk.Checkbutton(settings_actions, text="ダーク表示", variable=variables.dark_mode,
                         command=actions.switch_theme).pack(side="left")
         ttk.Button(settings_actions, text="保存", command=actions.save).pack(side="right")
@@ -98,7 +118,7 @@ class ConnectionPanel:
         self.free_memory_button = ttk.Button(settings_actions, text="生成モデル解放", command=actions.release_memory)
         self.free_memory_button.pack(side="right", padx=(0, 6))
         ttk.Button(connection, text="運用情報・保存容量", command=actions.show_operations).grid(
-            row=7, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            row=8, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
     def toggle(self) -> None:
         if self.connection_visible:

@@ -534,7 +534,7 @@ class LMStudio:
                     self, instance_id, system + image_prompt_quality.AUTHOR_POLICY
                     + scene_constraints.COMPILATION_POLICY,
                     message["content"], schema, "comfy_plan", validate_candidate,
-                    progress, cancel_event, direct_answer=True,
+                    progress, cancel_event, direct_answer=True, reasoning_stage="draft",
                 )
                 return image_prompt_quality.review(
                     self, instance_id, draft, workflows, request=text,

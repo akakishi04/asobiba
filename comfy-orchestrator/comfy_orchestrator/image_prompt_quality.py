@@ -143,6 +143,7 @@ def review(client, instance, plan, workflows, *, request, character_traits,
         client, instance, REVIEW_POLICY + scene_constraints.COMPILATION_POLICY,
         structured_format.serialize(payload, client.settings),
         schema, "image_prompt_fidelity_review", validate, progress, cancel_event, direct_answer=True,
+        reasoning_stage="review",
     )
     check_cancel(cancel_event)
     if progress:

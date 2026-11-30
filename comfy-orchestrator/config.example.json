@@ -643,6 +643,12 @@
     "inference_timeout_seconds": 1200,
     "load_timeout_seconds": 1200,
     "image_reasoning": "off",
+    "image_stage_reasoning": {
+      "scene": "on",
+      "draft": "off",
+      "review": "off",
+      "retry": "off"
+    },
     "structured_input_format": "json",
     "structured_output_format": "json",
     "image_prompt_quality": "standard",

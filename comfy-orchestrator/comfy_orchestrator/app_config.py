@@ -26,6 +26,8 @@ def load_local_config(config_path, example_path) -> dict:
     )
     config["llm"].setdefault("load_timeout_seconds", example["llm"].get("load_timeout_seconds", 1200))
     config["llm"].setdefault("image_reasoning", "off")
+    from . import reasoning_policy
+    config["llm"][reasoning_policy.KEY] = reasoning_policy.normalize(config["llm"].get(reasoning_policy.KEY))
     config["llm"].setdefault("structured_input_format", "json")
     config["llm"].setdefault("structured_output_format", "json")
     config["llm"].setdefault("image_prompt_quality", "standard")

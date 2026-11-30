@@ -15,6 +15,7 @@ from comfy_orchestrator.model_comparison import (
 from comfy_orchestrator.history import HistoryStore, HistoryError
 from comfy_orchestrator.generation_controller import record_history
 from comfy_orchestrator.jobs import JobJournal
+from comfy_orchestrator.llm_usage import UsageStore
 
 CONFIG = Path(__file__).resolve().parents[1] / "config.example.json"
 TAGS = {"positive_prompt": "1girl, blue jacket, gold buttons", "negative_prompt": "blurry"}
@@ -101,9 +102,9 @@ class ModelComparisonTests(unittest.TestCase):
             self.assertEqual(context["comparison_group_id"], group["id"])
             if index == fail_at:
                 raise core.OrchestratorError("unresolved generation")
-            image = self.history.outputs / f"model-{index}.png"
+            image = self.history.outputs / f"model-{group['id']}-{index}.png"
             image.write_bytes(b"test")
-            entry = self.history.record(prompt_id=f"prompt-{index}", workflow_id=workflow,
+            entry = self.history.record(prompt_id=f"prompt-{group['id']}-{index}", workflow_id=workflow,
                                         kind="t2i", request_text=request, parameters=parameters,
                                         images=[image], comparison_group_id=group["id"],
                                         comparison_index=index)
@@ -149,6 +150,21 @@ class ModelComparisonTests(unittest.TestCase):
         self.assertEqual(done["status"], "interrupted")
         self.assertEqual(calls, [0])
         self.assertEqual([t["status"] for t in done["targets"]], ["completed", "pending", "pending"])
+
+    def test_usage_store_tracks_failed_comparison_with_partial_results(self):
+        usage = UsageStore(self.history.data / "usage.sqlite3")
+        for status, options in (("completed", {}), ("error", {"fail_at": 1}),
+                                ("interrupted", {"cancel_after": 0})):
+            group = self.store.create("test", self.targets(), "recommended")
+            controller, calls = self.fake_controller(group, **options)
+            with patch("comfy_orchestrator.model_comparison.preflight"):
+                done = usage.run(lambda: run_comparison(controller, self.store, group),
+                                 action="image_compare", group_id=group["id"])
+            self.assertEqual(done["status"], status)
+            row = next(row for row in usage.report()["operations"]
+                       if row["group_id"] == group["id"])
+            self.assertEqual(row["operation_status"], status)
+            self.assertEqual(self.store.read(group["id"])["status"], status)
 
     def test_preflight_failure_never_invokes_llm(self):
         group = self.store.create("test", self.targets(), "recommended")

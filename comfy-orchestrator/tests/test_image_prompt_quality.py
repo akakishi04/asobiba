@@ -102,6 +102,33 @@ class ImagePromptQualityTests(unittest.TestCase):
         unload.assert_called_once()
         self.assertEqual(result["parameters"]["positive_prompt"], TAGS["positive_prompt"])
 
+    def test_native_three_stage_default_reasoning_with_one_load(self):
+        workflow = "wai_t2i_basic"
+        workflows = {workflow: self.workflows[workflow]}
+        first = {"workflow_id": workflow, "parameters": TAGS, image_prompts.ALT: NATURAL}
+        scene = {"entities": [{"id":"cup1","kind":"object","description":"blue cup"}],
+                 "relations": [], "requirements": ["blue cup"], "assumptions": [],
+                 "exclusions": [], "uncertainties": []}
+        replies = iter([scene, first, {"tags": TAGS, "natural": NATURAL}])
+        seen = []
+        client = lmstudio.LMStudio(dict(self.settings, image_reasoning="on"))
+        client._reasoning_options = ("on", "off")
+
+        def send(settings, route, payload):
+            self.assertEqual(route, "/api/v1/chat")
+            self.assertEqual(payload["model"], "instance")
+            seen.append(payload["reasoning"])
+            return {"output": [{"type": "message", "content": json.dumps(next(replies))}]}
+
+        with patch.object(client, "_ensure_loaded", return_value="instance") as load, \
+                patch.object(client, "unload_selected") as unload, \
+                patch.object(lmstudio, "_request", side_effect=send):
+            result = client.interpret("青いカップ", workflows, None)
+        self.assertEqual(result["parameters"]["positive_prompt"], TAGS["positive_prompt"])
+        self.assertEqual(seen, ["on", "off", "off"])
+        load.assert_called_once()
+        unload.assert_called_once()
+
     def test_review_rejects_settings_and_invalid_prompt_pairs(self):
         workflow = "wai_t2i_basic"
         first = {"workflow_id": workflow, "parameters": TAGS}

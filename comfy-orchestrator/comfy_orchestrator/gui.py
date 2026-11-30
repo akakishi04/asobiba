@@ -78,7 +78,7 @@ from .history_presentation import history_request_text, history_prompt_details
 from .prompt_viewer import show_prompt_details, show_saved_character_features, show_composition_report
 from .output_views import ResultView, HistoryView, ResultActions, HistoryActions
 from .settings_ui import ConnectionPanel, ConnectionVariables, ConnectionActions
-from . import structured_format, structured_output, image_prompt_quality
+from . import structured_format, structured_output, image_prompt_quality, reasoning_policy
 from .generation_view import GenerationView, GenerationVariables, GenerationActions
 from .h3_model_picker import model_choices as h3_picker_choices, select_model_key
 from .task_controller import TaskController, EventRouter
@@ -226,6 +226,10 @@ class Application:
         self.structured_input_format = tk.StringVar(value=structured_format.LABELS[structured_format.selected(llm)])
         self.structured_output_format = tk.StringVar(value=structured_output.LABELS[structured_output.selected(llm)])
         self.prompt_fidelity_review = tk.BooleanVar(value=llm.get(image_prompt_quality.KEY, image_prompt_quality.DEFAULT) == "review")
+        self.image_stage_reasoning = {
+            stage: tk.StringVar(value=reasoning_policy.LABELS[mode])
+            for stage, mode in reasoning_policy.normalize(llm.get(reasoning_policy.KEY)).items()
+        }
         try:
             self.camera_spec = camera_spec.normalize(options.get(camera_spec.KEY))
         except core.OrchestratorError:
@@ -373,6 +377,7 @@ class Application:
                 structured_input_format=self.structured_input_format,
                 structured_output_format=self.structured_output_format,
                 prompt_fidelity_review=self.prompt_fidelity_review,
+                image_stage_reasoning=self.image_stage_reasoning,
                 h3_encoder_model=self.h3_encoder_model,
                 h3_encoder_cpu=self.h3_encoder_cpu,
                 dark_mode=self.dark_mode,
@@ -1573,7 +1578,8 @@ class Application:
             self.comparison_window.show_manifest(manifest, active=False)
             self.comparison_window.refresh_groups()
         count = sum(t["status"] == "completed" for t in manifest["targets"])
-        self.status.set(f"比較生成: {count}/{len(manifest['targets'])}件")
+        outcome = {"completed": "完了", "error": "失敗", "interrupted": "中断"}.get(manifest["status"], manifest["status"])
+        self.status.set(f"比較生成 {outcome}: {count}/{len(manifest['targets'])}件")
         self._log(f"比較グループ {manifest['id']}: {manifest['status']} / {count}件")
         self._refresh_history(scan_legacy=False)
 
@@ -1685,6 +1691,11 @@ class Application:
             config["llm"][structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         if hasattr(self, "prompt_fidelity_review"):
             config["llm"][image_prompt_quality.KEY] = "review" if self.prompt_fidelity_review.get() else "standard"
+        if hasattr(self, "image_stage_reasoning"):
+            config["llm"][reasoning_policy.KEY] = reasoning_policy.normalize({
+                stage: reasoning_policy.BY_LABEL[var.get()]
+                for stage, var in self.image_stage_reasoning.items()
+            })
         config["llm"]["send_reference_to_llm"] = self.vision_composition.get()
         config["llm"]["t2i_prompt_profile"] = T2I_LABEL_TO_PROFILE[
             self.t2i_profile.get()
