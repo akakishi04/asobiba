@@ -10,12 +10,14 @@ from comfy_orchestrator import core, image_prompts
 from comfy_orchestrator.model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, ImageModelChoice
 from comfy_orchestrator.model_registry import registration, image_key
 from comfy_orchestrator.model_comparison import (
-    ComparisonStore, prepare_targets, project_prompt_pair, representative, run_comparison,
+    ComparisonStore, prepare_targets, project_prompt_pair, project_optimized_pairs,
+    plan_optimized, representative, run_comparison,
 )
 from comfy_orchestrator.history import HistoryStore, HistoryError
 from comfy_orchestrator.generation_controller import record_history
 from comfy_orchestrator.jobs import JobJournal
 from comfy_orchestrator.llm_usage import UsageStore
+from comfy_orchestrator.model_prompt_profiles import profile_for
 
 CONFIG = Path(__file__).resolve().parents[1] / "config.example.json"
 TAGS = {"positive_prompt": "1girl, blue jacket, gold buttons", "negative_prompt": "blurry"}
@@ -106,7 +108,8 @@ class ModelComparisonTests(unittest.TestCase):
             image.write_bytes(b"test")
             entry = self.history.record(prompt_id=f"prompt-{group['id']}-{index}", workflow_id=workflow,
                                         kind="t2i", request_text=request, parameters=parameters,
-                                        images=[image], comparison_group_id=group["id"],
+                                        images=[image], prompt_profile=context.get("prompt_profile"),
+                                        comparison_group_id=group["id"],
                                         comparison_index=index)
             if index == cancel_after:
                 controller.cancel_event.set()
@@ -114,6 +117,65 @@ class ModelComparisonTests(unittest.TestCase):
 
         controller.generate_prepared.side_effect = generate
         return controller, calls
+
+    def optimized_result(self, targets):
+        overrides = targets[0]["overrides"]
+        return {"visual_intent": {"version":1, "context":{
+                    "host_camera": overrides.get("camera_spec", {}),
+                    "frame": {k:overrides[k] for k in ("width","height")}}},
+                "compiled":[{"profile":profile_for(t["workflow_id"],t["overrides"].get("checkpoint_model")),
+                             "prompts":{"tags":dict(TAGS, positive_prompt= f"tag example {i}"),
+                                        "natural":dict(NATURAL, positive_prompt=f"Natural example {i}.")}}
+                            for i,t in enumerate(targets)]}
+
+    def test_model_optimized_projection_preserves_host_controls_and_individual_pairs(self):
+        targets = self.targets(camera={"elevation":"low","shot_size":"full"})
+        result = self.optimized_result(targets)
+        plans = project_optimized_pairs(result, targets, self.workflows)
+        for i,(target,parameters) in enumerate(zip(targets, plans)):
+            for name in ("seed","steps","cfg","width","height","camera_spec"):
+                self.assertEqual(parameters[name], target["overrides"][name])
+            _, bundle = image_prompts.split_saved(parameters,target["workflow_id"])
+            self.assertIn(f"tag example {i}",bundle["prompts"]["tags"]["positive_prompt"])
+            self.assertIn(f"Natural example {i}.",bundle["prompts"]["natural"]["positive_prompt"])
+        result["compiled"][0]["profile"] = "wrong"
+        with self.assertRaises(core.OrchestratorError):
+            project_optimized_pairs(result, targets, self.workflows)
+
+    def test_model_optimized_comparison_persists_intent_and_profiles(self):
+        group = self.store.create("test", self.targets(), "recommended", prompt_strategy="optimized")
+        controller, calls = self.fake_controller(group)
+        plan = self.optimized_result(group["targets"])
+        with patch("comfy_orchestrator.model_comparison.preflight"), \
+                patch("comfy_orchestrator.model_comparison.plan_optimized", return_value=plan) as planner:
+            done = run_comparison(controller,self.store,group)
+        self.assertEqual(done["status"],"completed",done.get("message"))
+        planner.assert_called_once()
+        controller.generate.assert_not_called()
+        self.assertEqual(calls,[0,1,2])
+        restored = self.store.read(group["id"])
+        self.assertEqual(restored["prompt_strategy"],"optimized")
+        self.assertEqual(restored["visual_intent"],plan["visual_intent"])
+        profiles = [r["profile"] for r in plan["compiled"]]
+        self.assertEqual([t["prompt_profile"] for t in restored["targets"]],profiles)
+        self.assertEqual([e.prompt_profile for e in self.history.comparison_entries(group["id"])],profiles)
+
+    def test_model_optimized_planning_failure_submits_nothing(self):
+        group = self.store.create("test",self.targets(),"recommended",prompt_strategy="optimized")
+        controller,calls = self.fake_controller(group)
+        with patch("comfy_orchestrator.model_comparison.preflight"), \
+                patch("comfy_orchestrator.model_comparison.plan_optimized",
+                      side_effect=core.OrchestratorError("compile failed")):
+            done=run_comparison(controller,self.store,group)
+        self.assertEqual(done["status"],"error")
+        self.assertEqual(calls,[])
+        controller.generate_prepared.assert_not_called()
+
+    def test_old_comparison_manifest_remains_readable(self):
+        group = self.store.create("test",self.targets(),"recommended")
+        group.pop("prompt_strategy")
+        self.store.save(group)
+        self.assertEqual(self.store.read(group["id"]).get("prompt_strategy","shared"),"shared")
 
     def test_sequential_generation_and_persisted_history(self):
         group = self.store.create("衣装を維持", self.targets(), "recommended")

@@ -64,6 +64,13 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertIsNotNone(app.comparison_window)
                     self.assertEqual(app.comparison_window.camera, {"elevation":"low"})
                     self.assertGreaterEqual(len(app.comparison_window.choices), 2)
+                    self.assertEqual(app.comparison_window.prompt_strategy.get(), "共通プロンプト")
+                    self.assertIn("モデル別最適化", app.comparison_window.strategy_box.cget("values"))
+                    app.comparison_window.prompt_strategy.set("モデル別最適化")
+                    app.comparison_window.set_busy(True)
+                    self.assertEqual(str(app.comparison_window.strategy_box.cget("state")), "disabled")
+                    app.comparison_window.set_busy(False)
+                    self.assertEqual(str(app.comparison_window.strategy_box.cget("state")), "readonly")
                     app._close_model_comparison()
                     self.assertIsNone(app.comparison_window)
                     for mode in ("video", "continuous", "image"):

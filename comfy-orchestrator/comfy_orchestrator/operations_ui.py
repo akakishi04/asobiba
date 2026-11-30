@@ -103,6 +103,8 @@ class OperationsWindow:
             status = {"running": " (未完了)", "interrupted": " (中断)", "error": " (失敗)"}.get(row["operation_status"], "")
             if row["recording_errors"]:
                 status += " (記録失敗)"
+            if row.get("prompt_strategy") in ("shared", "optimized"):
+                label += "・" + {"shared": "共通", "optimized": "モデル別"}[row["prompt_strategy"]]
             duration = f"{row['frames']}f" if row["frames"] is not None else ""
             if row["cuts"] is not None:
                 duration += f"/{row['cuts']}cut"
@@ -128,6 +130,10 @@ class OperationsWindow:
             purpose_label = row["purpose"] + (
                 f" [{input_format or '—'} → {output_format or '—'}]"
                 if input_format or output_format else "")
+            if row.get("prompt_profile"):
+                purpose_label += " [" + row["prompt_profile"] + "]"
+            if row.get("prompt_strategy") in ("shared", "optimized"):
+                purpose_label += " [" + {"shared": "共通", "optimized": "モデル別"}[row["prompt_strategy"]] + "]"
             requested = row.get("reasoning_requested")
             control = row.get("reasoning_control")
             if requested or control:

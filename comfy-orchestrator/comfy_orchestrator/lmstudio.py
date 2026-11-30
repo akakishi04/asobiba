@@ -209,6 +209,7 @@ class LMStudio:
         reference_role: str | None = None,
         character_traits: str | None = None,
         cancel_event=None,
+        comparison_targets=None,
     ) -> dict:
         if not isinstance(self.model, str) or not self.model.strip() or self.model == "SELECT_IN_GUI":
             raise OrchestratorError("LM Studioのモデルを選択してください")
@@ -218,6 +219,9 @@ class LMStudio:
             return h3_prompt.interpret_single(self, text, workflows, image, progress)
         instance_id: str | None = None
         fidelity_review = image_prompt_quality.enabled(self.settings, workflows)
+        if comparison_targets is not None and (not workflows or not all(
+                entry.get("kind") == "t2i" for entry in workflows.values())):
+            raise OrchestratorError("モデル別最適化はT2I専用です")
         observed = None
         self._has_visual_input = (
             image is not None and self.settings.get("send_reference_to_llm", False)
@@ -476,6 +480,13 @@ class LMStudio:
                 )
                 if still_plan:
                     message["content"] = structured_format.compose(message["content"], catalog_text, observed_text)
+            if comparison_targets is not None:
+                from .model_prompt_profiles import plan_comparison
+                return plan_comparison(
+                    self, instance_id, comparison_targets, workflows, request=text,
+                    character_traits=character_traits, observation=observed,
+                    reference_role="composition_only" if self._has_visual_input and composition_only else "none",
+                    review=fidelity_review, progress=progress, cancel_event=cancel_event)
             if progress and is_t2i_context(workflows):
                 progress(
                     "T2Iプロンプト: "

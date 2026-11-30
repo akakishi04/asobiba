@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from comfy_orchestrator import lmstudio, http_api
 from comfy_orchestrator.llm_usage import (UsageStore, parse_usage, format_count, format_summary,
-                                         measured_request, inference_purpose)
+                                         measured_request, inference_purpose, prompt_profile_scope)
 from comfy_orchestrator.parameters import OrchestratorError
 from comfy_orchestrator.prompt_inference import request_validated
 from comfy_orchestrator.ollama_client import Ollama
@@ -132,6 +132,26 @@ class UsageTests(unittest.TestCase):
                          {"completed": "completed", "error": "error", "interrupted": "interrupted"})
         self.assertEqual({row["group_id"]: row["operation_status"] for row in self.rows()},
                          {"completed": "completed", "error": "error", "interrupted": "interrupted"})
+
+    def test_comparison_strategy_and_profile_are_independent_telemetry(self):
+        def operation():
+            with prompt_profile_scope("anima_hybrid_v1"):
+                lmstudio._request(SETTINGS, "/v1/chat/completions", {"model": "test"})
+            with prompt_profile_scope("qwen21_natural_v1"):
+                lmstudio._request(SETTINGS, "/v1/chat/completions", {"model": "test"})
+            lmstudio._request(SETTINGS, "/v1/chat/completions", {"model": "test"})
+            return {"status":"completed"}
+        with patch.object(lmstudio, "_open_json", return_value=reply({"ok": True})):
+            self.store.run(operation, action="image_compare", prompt_strategy="optimized")
+            self.store.run(lambda: lmstudio._request(SETTINGS, "/v1/chat/completions", {}),
+                           action="review")
+        rows = self.rows()
+        compared = [r for r in rows if r["action"] == "image_compare"]
+        self.assertTrue(all(r["prompt_strategy"] == "optimized" for r in compared))
+        self.assertEqual({r["prompt_profile"] for r in compared},
+                         {"", "anima_hybrid_v1", "qwen21_natural_v1"})
+        self.assertEqual(next(r for r in rows if r["action"] == "review")["prompt_profile"], "")
+        self.assertEqual(len(self.store.report()["purposes"]), 4)
 
     def test_zero_request_operations_and_review_group_export(self):
         with patch.object(lmstudio, "_open_json", return_value=reply({"ok": True})):

@@ -1543,13 +1543,14 @@ class Application:
         available = {(c.workflow_id, c.filename) for c in self._image_choices.values()}
         if any((c.workflow_id, c.filename) not in available for c in choices):
             raise core.OrchestratorError("モデル一覧が変わりました。比較対象を選び直してください")
+        strategy = options.pop("prompt_strategy", "shared")
         targets = prepare_targets(cfg["workflows"], choices, self._registered_models, **options)
         traits = self.character_traits or None
         refs = tuple(self.character_references) if traits else ()
         analysis = copy.deepcopy(self.character_analysis) if traits else None
         if traits:
             validate_character_selection(refs, analysis, traits)
-        manifest = self.comparison_store.create(prompt, targets, options["policy"])
+        manifest = self.comparison_store.create(prompt, targets, options["policy"], prompt_strategy=strategy)
         controller = self._controller(cfg, self.prompt_cache if self.use_prompt_cache.get() else None)
         store, emit = self.comparison_store, self.messages.put
         self._comparison_active = manifest["id"]
@@ -1561,7 +1562,7 @@ class Application:
             on_update=lambda value: emit(("model_comparison_progress", value)),
         ), done_event="model_comparison_done", cancel_as_progress=True,
             usage={"action": "image_compare", "mode": "image", "workflow": "model_comparison",
-                   "group_id": manifest["id"]})
+                   "group_id": manifest["id"], "prompt_strategy": strategy})
 
     def _on_model_comparison_progress(self, manifest):
         if manifest["id"] != self._comparison_active:

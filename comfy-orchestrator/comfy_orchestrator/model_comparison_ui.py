@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from .comparison import ComparisonWindow, Image, ImageOps, ImageTk
-from .model_comparison import POLICIES, MAX_MODELS
+from .model_comparison import POLICIES, MAX_MODELS, STRATEGIES
 from .parameters import OrchestratorError
 from .prompt_viewer import show_image_prompt_formats
 from . import camera_spec
@@ -40,6 +40,7 @@ class ModelComparisonWindow(tk.Toplevel):
         self.steps_var = tk.StringVar(master=self, value=str(steps))
         self.cfg_var = tk.StringVar(master=self, value=str(cfg))
         self.policy = tk.StringVar(master=self, value=POLICIES["recommended"])
+        self.prompt_strategy = tk.StringVar(master=self, value=STRATEGIES["shared"])
         self.group_label = tk.StringVar(master=self)
         self.status = tk.StringVar(master=self, value="比較対象を2～4件選択")
         self.summary = tk.StringVar(master=self)
@@ -93,8 +94,11 @@ class ModelComparisonWindow(tk.Toplevel):
                                        values=tuple(POLICIES.values()))
         self.policy_box.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(5, 0))
         self.policy_box.bind("<<ComboboxSelected>>", self._sync_state)
+        self.strategy_box = ttk.Combobox(form, textvariable=self.prompt_strategy, state="readonly",
+                                         values=tuple(STRATEGIES.values()))
+        self.strategy_box.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(5, 0))
         self.camera_button = ttk.Button(form, text="画角…", command=self._edit_camera)
-        self.camera_button.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(5,0))
+        self.camera_button.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(5,0))
         ttk.Label(controls, text="メイン画面の自然文・キャラ特徴・構図参考を使用。\nSeed空欄は共通乱数。", wraplength=250,
                   justify="left").pack(anchor="w", pady=7)
         self.start_button = ttk.Button(controls, text="比較生成", command=self._start)
@@ -134,6 +138,7 @@ class ModelComparisonWindow(tk.Toplevel):
         self.group_box.configure(state="disabled" if self.busy else "readonly")
         self.reload_button.configure(state=state)
         self.policy_box.configure(state="disabled" if self.busy else "readonly")
+        self.strategy_box.configure(state="disabled" if self.busy else "readonly")
         self.camera_button.configure(state=state, text="画角設定済…" if self.camera else "画角…")
         for key, widget in self.entries.items():
             enabled = not self.busy and (key not in ("steps", "cfg") or self.policy.get() == POLICIES["common"])
@@ -161,10 +166,12 @@ class ModelComparisonWindow(tk.Toplevel):
                 raise OrchestratorError("比較モデルは2～4件選択してください")
             policy = next(k for k, label in POLICIES.items() if label == self.policy.get())
             common = policy == "common"
+            strategy = next(k for k, label in STRATEGIES.items() if label == self.prompt_strategy.get())
             self.on_start(chosen, width=int(self.width_var.get()), height=int(self.height_var.get()),
                           seed=int(self.seed_var.get()) if self.seed_var.get().strip() else None,
                           policy=policy, steps=int(self.steps_var.get()) if common else None,
-                          cfg=float(self.cfg_var.get()) if common else None, camera=dict(self.camera))
+                          cfg=float(self.cfg_var.get()) if common else None, camera=dict(self.camera),
+                          prompt_strategy=strategy)
         except (ValueError, OSError, OrchestratorError) as exc:
             messagebox.showwarning("比較生成", str(exc), parent=self)
 
@@ -174,7 +181,8 @@ class ModelComparisonWindow(tk.Toplevel):
         current = self.manifest["id"] if self.manifest else None
         selected = ""
         for manifest in manifests:
-            label = f"{manifest.get('created_at', '')[:16].replace('T', ' ')} · {str(manifest.get('request', '')).replace(chr(10), ' ')[:54]} [{manifest['id'][:8]}]"
+            strategy = STRATEGIES.get(manifest.get("prompt_strategy", "shared"), "")
+            label = f"{manifest.get('created_at', '')[:16].replace('T', ' ')} · {strategy} · {str(manifest.get('request', '')).replace(chr(10), ' ')[:42]} [{manifest['id'][:8]}]"
             self.groups[label] = manifest["id"]
             if current == manifest["id"]:
                 selected = label
@@ -227,7 +235,7 @@ class ModelComparisonWindow(tk.Toplevel):
         params = targets[0]["overrides"]
         request = str(manifest.get("request", "")).replace("\n", " ")
         self.summary.set(f"{params.get('width')}×{params.get('height')} · Seed {params.get('seed')} · "
-                         f"{POLICIES.get(manifest.get('policy'), '')}\n"
+                         f"{POLICIES.get(manifest.get('policy'), '')} · {STRATEGIES.get(manifest.get('prompt_strategy', 'shared'), '')}\n"
                          + ("画角: " + camera_spec.summary(params[camera_spec.KEY]) + "\n" if params.get(camera_spec.KEY) else "")
                          + request[:160])
         paths = [self.store.images_for(t) for t in targets]

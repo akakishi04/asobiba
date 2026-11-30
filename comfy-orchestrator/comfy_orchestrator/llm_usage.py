@@ -21,6 +21,7 @@ from .structured_format import request_metadata
 _ACTIVE = ContextVar("llm_usage_session", default=None)
 _PURPOSE = ContextVar("llm_usage_purpose", default=None)
 _ATTEMPT = ContextVar("llm_validation_attempt", default=None)
+_PROFILE = ContextVar("llm_prompt_profile", default=None)
 
 ACTIONS = {
     "generate": "直接生成", "review": "プロンプト確認",
@@ -47,9 +48,9 @@ REQUEST_FIELDS = ("request_id", "operation_id", "requested_at", "provider", "rou
                   "structured_input_format", "structured_input_chars", "structured_input_lines",
                   "validation_attempt", "validation_status",
                   "structured_output_format", "validation_error_kind",
-                  "reasoning_stage", "reasoning_requested", "reasoning_control")
+                  "reasoning_stage", "reasoning_requested", "reasoning_control", "prompt_profile")
 OPERATION_FIELDS = ("operation_id", "group_id", "started_at", "finished_at", "action",
-                    "mode", "workflow", "frames", "cuts", "operation_status", "recording_errors")
+                    "mode", "workflow", "frames", "cuts", "operation_status", "recording_errors", "prompt_strategy")
 
 
 def _now():
@@ -82,6 +83,16 @@ def parse_usage(provider, route, reply):
                   _dict(usage.get("completion_tokens_details")).get("reasoning_tokens"),
                   _dict(usage.get("prompt_tokens_details")).get("cached_tokens"))
     return dict(zip(TOKEN_COLUMNS, map(_token, values)))
+
+
+@contextmanager
+def prompt_profile_scope(profile):
+    """Host-owned profile identity, never derived from response text."""
+    token = _PROFILE.set(profile)
+    try:
+        yield
+    finally:
+        _PROFILE.reset(token)
 
 
 @contextmanager
@@ -220,6 +231,13 @@ class UsageStore:
                         cached_input_tokens INTEGER
                     )
                 """)
+                op_columns = {row[1] for row in con.execute("PRAGMA table_info(llm_operations)")}
+                if "prompt_strategy" not in op_columns:
+                    try:
+                        con.execute("ALTER TABLE llm_operations ADD COLUMN prompt_strategy TEXT")
+                    except sqlite3.OperationalError:
+                        if "prompt_strategy" not in {row[1] for row in con.execute("PRAGMA table_info(llm_operations)")}:
+                            raise
                 columns = {row[1] for row in con.execute("PRAGMA table_info(llm_requests)")}
                 for name, kind in (
                     ("structured_input_format", "TEXT"), ("structured_input_chars", "INTEGER"),
@@ -227,6 +245,7 @@ class UsageStore:
                     ("validation_status", "TEXT"), ("structured_output_format", "TEXT"),
                     ("validation_error_kind", "TEXT"), ("reasoning_stage", "TEXT"),
                     ("reasoning_requested", "TEXT"), ("reasoning_control", "TEXT"),
+                    ("prompt_profile", "TEXT"),
                 ):
                     if name not in columns:
                         try:
@@ -238,13 +257,13 @@ class UsageStore:
                 con.execute("CREATE INDEX IF NOT EXISTS llm_operations_started ON llm_operations(started_at)")
                 yield con
 
-    def _begin(self, operation_id, action, mode, workflow, frames, cuts, group_id):
+    def _begin(self, operation_id, action, mode, workflow, frames, cuts, group_id, prompt_strategy=None):
         with self._connection() as con:
             con.execute("""
                 INSERT INTO llm_operations
-                (operation_id, group_id, started_at, action, mode, workflow, frames, cuts, operation_status)
-                VALUES (?,?,?,?,?,?,?,?,'running')
-            """, (operation_id, group_id or operation_id, _now(), action, mode, workflow, frames, cuts))
+                (operation_id, group_id, started_at, action, mode, workflow, frames, cuts, operation_status, prompt_strategy)
+                VALUES (?,?,?,?,?,?,?,?,'running',?)
+            """, (operation_id, group_id or operation_id, _now(), action, mode, workflow, frames, cuts, prompt_strategy))
 
     def _finish(self, operation_id, status, errors, group_id):
         with self._connection() as con:
@@ -278,12 +297,12 @@ class UsageStore:
                 INSERT INTO llm_requests
                 (request_id, operation_id, requested_at, provider, route, purpose, model, vision, request_status,
                  structured_input_format, structured_input_chars, structured_input_lines, validation_attempt,
-                 structured_output_format, reasoning_stage, reasoning_requested, reasoning_control)
-                VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?,?)
+                 structured_output_format, reasoning_stage, reasoning_requested, reasoning_control, prompt_profile)
+                VALUES (?,?,?,?,?,?,?,?,'running',?,?,?,?,?,?,?,?,?)
             """, (request_id, operation_id, _now(), provider, route, request_purpose(provider, payload),
                   str(model or _dict(payload).get("model") or "unknown")[:1024], int(_has_vision(payload)),
                   mode, chars, lines, attempt["number"] if attempt is not None else None, output_format,
-                  stage, requested, control))
+                  stage, requested, control, _PROFILE.get()))
         return request_id
 
     def _mark_validation(self, request_id, status, error_kind=None):
@@ -299,11 +318,11 @@ class UsageStore:
             """, (status, elapsed, *(usage[key] for key in TOKEN_COLUMNS), request_id))
 
     def run(self, operation, *, action, mode="", workflow="", frames=None, cuts=None, group_id=None,
-            notify=None):
+            notify=None, prompt_strategy=None):
         """Run exactly once in this worker, with independent telemetry scope."""
         operation_id = uuid.uuid4().hex
         try:
-            self._begin(operation_id, action, mode, workflow, frames, cuts, group_id)
+            self._begin(operation_id, action, mode, workflow, frames, cuts, group_id, prompt_strategy)
         except Exception as exc:
             _notify(notify, f"LLM使用量の記録を開始できません: {exc}")
             # If a higher-level operation has already opened a session, do not
@@ -357,18 +376,19 @@ class UsageStore:
             """, (limit,))]
             purposes = [dict(row) for row in con.execute(f"""
                 SELECT r.model, r.purpose, r.structured_input_format, r.structured_output_format,
-                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control, {_AGG},
+                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control, r.prompt_profile,
+                    o.prompt_strategy, {_AGG},
                     SUM(r.seconds) AS seconds,
                     SUM(CASE WHEN r.validation_attempt > 1 THEN 1 ELSE 0 END) AS retries,
                     SUM(CASE WHEN r.validation_status = 'invalid' THEN 1 ELSE 0 END) AS invalid_outputs,
                     COUNT(r.validation_status) AS validated_outputs,
                     SUM(CASE WHEN r.validation_error_kind = 'decode' THEN 1 ELSE 0 END) AS decode_errors,
                     SUM(CASE WHEN r.validation_error_kind = 'schema' THEN 1 ELSE 0 END) AS schema_errors
-                FROM llm_requests r
+                FROM llm_requests r LEFT JOIN llm_operations o ON o.operation_id=r.operation_id
                 GROUP BY r.model, r.purpose, r.structured_input_format, r.structured_output_format,
-                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control
+                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control, r.prompt_profile, o.prompt_strategy
                 ORDER BY r.model, r.purpose, r.structured_input_format, r.structured_output_format,
-                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control
+                    r.reasoning_stage, r.reasoning_requested, r.reasoning_control, r.prompt_profile, o.prompt_strategy
             """)]
         return {"total": total, "operations": operations, "purposes": purposes}
 

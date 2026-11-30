@@ -1,4 +1,4 @@
-"""One interpretation, independent sequential T2I jobs, and durable comparison groups."""
+"""Shared or model-optimized interpretation, sequential T2I jobs and durable groups."""
 from __future__ import annotations
 
 import copy
@@ -17,6 +17,8 @@ from .model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, QW
 from .parameters import OrchestratorError, check_param
 from .workflow_registry import sdxl_checkpoint_kind, split_checkpoint_option
 from .comfy_client import ComfyUI
+from .model_prompt_profiles import STRATEGIES, normalize_strategy, profile_for
+from .model_runtime import release_comfy_before_llm
 
 COMPARISON_IDS = frozenset({WAI_ID, ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, QWEN21_ID})
 MAX_MODELS = 4
@@ -104,6 +106,70 @@ def project_prompt_pair(result, targets, workflows):
     return prepared
 
 
+def project_optimized_pairs(result, targets, workflows):
+    """Apply only host-approved settings and the pairs from each matching compiler."""
+    compiled = result.get("compiled") if isinstance(result, dict) else None
+    if not isinstance(compiled, list) or len(compiled) != len(targets):
+        raise OrchestratorError("モデル別プロンプトの件数が一致しません")
+    intent = result.get("visual_intent")
+    if not isinstance(intent, dict) or not isinstance(intent.get("context"), dict):
+        raise OrchestratorError("共通の視覚的意図がありません")
+    shared_camera = camera_spec.normalize(intent["context"].get("host_camera"))
+    frame = intent["context"].get("frame")
+    prepared = []
+    for target, record in zip(targets, compiled):
+        workflow = target["workflow_id"]
+        expected = profile_for(workflow, target["overrides"].get("checkpoint_model"))
+        if (not isinstance(record, dict) or set(record) != {"profile", "prompts"}
+                or record["profile"] != expected or not isinstance(record["prompts"], dict)
+                or set(record["prompts"]) != set(image_prompts.FORMATS)):
+            raise OrchestratorError("モデル別プロンプトの形式・プロファイルが一致しません")
+        overrides, camera = camera_spec.split(target["overrides"], {workflow})
+        if camera != shared_camera or frame != {k: overrides[k] for k in ("width", "height")}:
+            raise OrchestratorError("共通の画角・解像度が一致しません")
+        if any(k in overrides for k in image_prompts.FIELDS):
+            raise OrchestratorError("比較の直接プロンプト上書きは非対応です")
+        pairs = {fmt: camera_spec.apply_pair(image_prompts.pair(record["prompts"][fmt]), camera, fmt)
+                 for fmt in image_prompts.FORMATS}
+        fmt = image_prompts.prompt_format(workflow)
+        params = {**workflows[workflow].get("defaults", {}), **overrides, **pairs[fmt]}
+        if camera:
+            params[camera_spec.KEY] = dict(camera)
+        prepared.append(image_prompts.bind_bundle(workflow, params, pairs[image_prompts.other_format(fmt)]))
+    return prepared
+
+
+def plan_optimized(controller, comfy, targets, request, composition, character_traits):
+    """Release ComfyUI once, observe once, then compile all target prompts before any job."""
+    from .character_refs import normalize_approved
+    from .lmstudio import LMStudio
+    settings = dict(controller.config["llm"])
+    if settings.get("provider", "lmstudio") != "lmstudio":
+        raise OrchestratorError("モデル別最適化はLM Studio専用です")
+    if not request.strip():
+        raise OrchestratorError("自然文の指示を入力してください")
+    if composition is not None and not settings.get("send_reference_to_llm", False):
+        raise OrchestratorError("構図参考を使うには画像をLLMで構図解析をONにしてください")
+    if character_traits is not None:
+        character_traits = normalize_approved(character_traits)
+    settings["_camera_spec"] = camera_spec.normalize(targets[0]["overrides"].get(camera_spec.KEY))
+    frame = {key: targets[0]["overrides"][key] for key in ("width", "height")}
+    for target in targets:
+        if (camera_spec.normalize(target["overrides"].get(camera_spec.KEY)) != settings["_camera_spec"]
+                or {key: target["overrides"][key] for key in frame} != frame):
+            raise OrchestratorError("比較モデルの共通画角・解像度が一致しません")
+    workflows = {target["workflow_id"]: controller.config["workflows"][target["workflow_id"]]
+                 for target in targets}
+    check_cancel(controller.cancel_event)
+    release_comfy_before_llm(controller.config["comfyui"], comfy=comfy, progress=controller.note)
+    check_cancel(controller.cancel_event)
+    controller.note("比較生成: モデル別最適化（共通意図を1回解析・解釈キャッシュ対象外）")
+    return LMStudio(settings).interpret(
+        request, workflows, composition, progress=controller.note, reference_role="composition",
+        character_traits=character_traits, cancel_event=controller.cancel_event,
+        comparison_targets=targets)
+
+
 class ComparisonStore:
     """Small manifests; output pixels and full history remain in existing stores."""
     def __init__(self, history_store):
@@ -115,10 +181,12 @@ class ComparisonStore:
             raise OrchestratorError("比較グループIDが不正です")
         return self.root / (group_id + ".json")
 
-    def create(self, request, targets, policy):
+    def create(self, request, targets, policy, prompt_strategy="shared"):
+        prompt_strategy = normalize_strategy(prompt_strategy)
         manifest = {"version": 1, "id": uuid.uuid4().hex,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "request": request, "policy": policy, "status": "preparing",
+                    "request": request, "policy": policy, "prompt_strategy": prompt_strategy,
+                    "status": "preparing",
                     "message": "", "targets": copy.deepcopy(targets)}
         self.save(manifest)
         return manifest
@@ -149,6 +217,8 @@ class ComparisonStore:
                     or not isinstance(value.get("created_at"), str)
                     or not isinstance(value.get("request"), str)
                     or value.get("policy") not in POLICIES
+                    or value.get("prompt_strategy", "shared") not in STRATEGIES
+                    or ("visual_intent" in value and not isinstance(value["visual_intent"], dict))
                     or not 2 <= len(value["targets"]) <= MAX_MODELS
                     or any(not isinstance(t, dict) or not isinstance(t.get("label"), str)
                            or t.get("workflow_id") not in COMPARISON_IDS
@@ -249,13 +319,23 @@ def run_comparison(controller, store, manifest, *, composition_image=None,
                 params = {**entry.get("defaults", {}), **inputs}
                 template = build_template(controller.config_path, entry, workflow, params, {}, options, final=True)
                 preflight(comfy, controller.config, workflow, entry, template, options)
-            source = representative(targets)
-            controller.note("比較生成: 共通プロンプトを作成")
-            profile = controller.config["llm"].get("t2i_prompt_profile") if source["workflow_id"] == WAI_ID else None
-            result, _, _ = controller.generate(manifest["request"], source["workflow_id"],
-                                               source["overrides"], prompt_profile=profile,
-                                               dry_run=True, **context)
-            prepared = project_prompt_pair(result, targets, workflows)
+            strategy = normalize_strategy(manifest.get("prompt_strategy", "shared"))
+            if strategy == "optimized":
+                result = plan_optimized(controller, comfy, targets, manifest["request"], composition, character_traits)
+                prepared = project_optimized_pairs(result, targets, workflows)
+                manifest["visual_intent"] = copy.deepcopy(result["visual_intent"])
+                for target, record in zip(targets, result["compiled"]):
+                    target["prompt_profile"] = record["profile"]
+            else:
+                source = representative(targets)
+                controller.note("比較生成: 共通プロンプトを作成")
+                profile = controller.config["llm"].get("t2i_prompt_profile") if source["workflow_id"] == WAI_ID else None
+                result, _, _ = controller.generate(manifest["request"], source["workflow_id"],
+                                                    source["overrides"], prompt_profile=profile,
+                                                    dry_run=True, **context)
+                prepared = project_prompt_pair(result, targets, workflows)
+                for target in targets:
+                    target["prompt_profile"] = profile
             for target, parameters in zip(targets, prepared):
                 target["parameters"] = parameters
             manifest["status"] = "generating"
@@ -268,7 +348,7 @@ def run_comparison(controller, store, manifest, *, composition_image=None,
                 controller.note(f"比較生成 {index+1}/{len(targets)}: {target['label']}")
                 result, images, history_id = controller.generate_prepared(
                     manifest["request"], target["workflow_id"], parameters,
-                    prompt_profile=profile, comparison_group_id=manifest["id"],
+                    prompt_profile=target.get("prompt_profile"), comparison_group_id=manifest["id"],
                     comparison_index=index, **context)
                 store.completed(manifest, index, result, images, history_id)
                 active = None

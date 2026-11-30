@@ -177,8 +177,8 @@ def _tag_camera(positive, spec):
 # Conservative, same-intent natural aliases. Require camera/framing language,
 # rather than interpreting e.g. "light from below" or "her right hand".
 _NATURAL_ALIASES = {
-    ("azimuth", "left"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+left side\b",
-    ("azimuth", "right"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+right side\b",
+    ("azimuth", "left"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+left side\b|\b(?:full[- ]body|wide|medium|close[- ]up)\s+shot\b[^.!?\n]{0,90}\bon the left side of\b",
+    ("azimuth", "right"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+right side\b|\b(?:full[- ]body|wide|medium|close[- ]up)\s+shot\b[^.!?\n]{0,90}\bon the right side of\b",
     ("elevation", "low"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captures?)\b[^.!?\n]{0,160}\bfrom\s+a\s+low angle\b|\b(?:low[- ]angle (?:view|shot|camera|perspective))\b",
     ("elevation", "high"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captures?)\b[^.!?\n]{0,160}\bfrom\s+a\s+high angle\b|\b(?:high[- ]angle (?:view|shot|camera|perspective))\b",
     ("shot_size", "full"): r"\b(?:show(?:s|ing)?|frame(?:s|d)?|captur(?:e|es|ed|ing))\b[^.!?\n]{0,70}\b(?:full body|entire body)\b[^.!?\n]{0,40}\bfeet\b|\bfull[- ]body (?:shot|framing|view)\b",
