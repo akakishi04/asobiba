@@ -98,6 +98,7 @@ from .model_registry import (load_registrations, save_registrations, registered_
                              parse_h3_key, registration_for_key)
 from .model_manager_ui import ModelManagerWindow
 from .model_comparison import ComparisonStore, prepare_targets, run_comparison
+from . import comparison_restore
 from .model_comparison_ui import ModelComparisonWindow
 from .camera_ui import choose_camera
 from .preview_geometry import preview_subsample
@@ -1231,6 +1232,10 @@ class Application:
         if entry is None:
             messagebox.showinfo("履歴", "復元する履歴を1件選択してください")
             return
+        self._restore_history_entry(entry)
+
+    def _restore_history_entry(self, entry):
+        """Restore an explicit entry; comparison history uses the same UI path."""
         restored_mode = workflow_generation_mode(self.config, entry.workflow_id)
         if entry.workflow_id == LONG_VIDEO_ID and hasattr(self, "project_workspace"):
             self._restore_long_project(entry)
@@ -1408,6 +1413,7 @@ class Application:
         self.status.set("設定を復元しました")
         self._log(f"履歴の設定を復元: {entry.workflow_id} / Seed={entry.parameters.get('seed', '不明')}")
         self.prompt.focus_set()
+        return True
 
     def _compare_selected_history(self) -> None:
         entries = self._selected_history()
@@ -1511,6 +1517,7 @@ class Application:
                 on_start=self._start_model_comparison, on_cancel=self._request_cancel,
                 on_adjust=lambda h, p: self._open_adjust(h, selected=p),
                 on_open=self._open_path, on_close=self._close_model_comparison,
+                on_restore=self._restore_comparison, on_replay=self._replay_model_comparison,
             )
         else:
             existing.lift()
@@ -1521,6 +1528,75 @@ class Application:
         if self.comparison_window is not None:
             self.comparison_window.destroy()
             self.comparison_window = None
+
+    def _restore_comparison(self, manifest, index=None):
+        if self.working or self.character_analysis_running or self.single_draft is not None:
+            return False
+        context, llm, warnings = comparison_restore.restore_context(self.comparison_store, manifest)
+        if warnings and not messagebox.askokcancel(
+                "比較履歴の復元", "\n".join(warnings) + "\n\n記録のある条件を復元しますか？",
+                parent=self.comparison_window):
+            return False
+        target = manifest["targets"][0 if index is None else index]
+        if target["workflow_id"] not in self.config["workflows"]:
+            raise core.OrchestratorError("履歴のワークフローが未登録です")
+        if context is None:
+            # Unknown old inputs are never interpreted as known absence.
+            text = self.composition_image.get().strip()
+            context = {"composition_image": Path(text) if text else None,
+                       "character_references": tuple(self.character_references),
+                       "character_traits": self.character_traits or None,
+                       "character_analysis": self.character_analysis}
+        entry = HistoryEntry(id=target.get("history_id") or manifest["id"],
+                             created_at=manifest["created_at"], prompt_id="",
+                             workflow_id=target["workflow_id"], kind="t2i",
+                             request_text=manifest["request"],
+                             parameters=copy.deepcopy(target.get("parameters") or target["overrides"]),
+                             images=(), reference_image=None,
+                             prompt_profile=target.get("prompt_profile"), **context)
+        if not self._restore_history_entry(entry):
+            return False
+        # Only recorded, non-secret LLM settings are restored; connection
+        # URLs and credentials remain the current local settings.
+        for key, variable, labels in (
+            ("image_reasoning", self.image_reasoning, IMAGE_REASONING_LABELS),
+            ("structured_input_format", self.structured_input_format, structured_format.LABELS),
+            ("structured_output_format", self.structured_output_format, structured_output.LABELS),
+            ("t2i_prompt_profile", self.t2i_profile, T2I_PROFILE_LABELS),
+        ):
+            if key in llm:
+                variable.set(labels[llm[key]])
+        if "model" in llm:
+            self.model.set(llm["model"] if llm["model"] != "SELECT_IN_GUI" else "")
+        if "image_prompt_quality" in llm:
+            self.prompt_fidelity_review.set(llm["image_prompt_quality"] == "review")
+        if "image_stage_reasoning" in llm:
+            for stage, mode in reasoning_policy.normalize(llm["image_stage_reasoning"]).items():
+                self.image_stage_reasoning[stage].set(reasoning_policy.LABELS[mode])
+        if "use_prompt_cache" in llm:
+            self.use_prompt_cache.set(llm["use_prompt_cache"])
+        if "send_reference_to_llm" in llm:
+            self.vision_composition.set(llm["send_reference_to_llm"])
+        self._log("比較履歴の条件を復元: " + manifest["id"][:8]
+                  + (" / " + target["label"] if index is not None else ""))
+        self.status.set("比較履歴の条件を復元しました")
+        return True
+
+    def _replay_model_comparison(self, source):
+        if self.working or self.character_analysis_running or self.single_draft is not None:
+            return
+        targets = comparison_restore.replay_targets(source)
+        context, _, warnings = comparison_restore.restore_context(self.comparison_store, source)
+        if context is None:
+            raise core.OrchestratorError("元の入力素材が未記録のため、保存条件による比較再生成はできません")
+        if any(t["workflow_id"] not in self.config["workflows"] for t in targets):
+            raise core.OrchestratorError("履歴のワークフローが未登録です")
+        if not self._save_settings():
+            return
+        cfg = copy.deepcopy(self.config)
+        manifest = self.comparison_store.create(source["request"], targets, source["policy"],
+                    prompt_strategy=source.get("prompt_strategy", "shared"), replay_of=source["id"])
+        self._launch_model_comparison(cfg, manifest, context, use_cache=False)
 
     def _start_model_comparison(self, choices, **options):
         if self.working or self.character_analysis_running or self.single_draft is not None:
@@ -1544,25 +1620,32 @@ class Application:
         if any((c.workflow_id, c.filename) not in available for c in choices):
             raise core.OrchestratorError("モデル一覧が変わりました。比較対象を選び直してください")
         strategy = options.pop("prompt_strategy", "shared")
+        restored = options.pop("restored_targets", None)
         targets = prepare_targets(cfg["workflows"], choices, self._registered_models, **options)
+        if restored is not None and options["policy"] == "recommended":
+            targets = comparison_restore.restore_recommended(targets, restored)
         traits = self.character_traits or None
         refs = tuple(self.character_references) if traits else ()
         analysis = copy.deepcopy(self.character_analysis) if traits else None
         if traits:
             validate_character_selection(refs, analysis, traits)
         manifest = self.comparison_store.create(prompt, targets, options["policy"], prompt_strategy=strategy)
-        controller = self._controller(cfg, self.prompt_cache if self.use_prompt_cache.get() else None)
+        context = {"composition_image": composition, "character_references": refs,
+                   "character_traits": traits, "character_analysis": analysis}
+        self._launch_model_comparison(cfg, manifest, context, use_cache=self.use_prompt_cache.get())
+
+    def _launch_model_comparison(self, cfg, manifest, context, *, use_cache):
+        controller = self._controller(cfg, self.prompt_cache if use_cache else None)
         store, emit = self.comparison_store, self.messages.put
         self._comparison_active = manifest["id"]
         self._set_busy("比較生成を準備中")
         self.comparison_window.show_manifest(manifest, active=True)
         self._launch_generation(lambda: run_comparison(
-            controller, store, manifest, composition_image=composition,
-            character_references=refs, character_traits=traits, character_analysis=analysis,
+            controller, store, manifest, **context, use_prompt_cache=use_cache,
             on_update=lambda value: emit(("model_comparison_progress", value)),
         ), done_event="model_comparison_done", cancel_as_progress=True,
             usage={"action": "image_compare", "mode": "image", "workflow": "model_comparison",
-                   "group_id": manifest["id"], "prompt_strategy": strategy})
+                   "group_id": manifest["id"], "prompt_strategy": manifest.get("prompt_strategy", "shared")})
 
     def _on_model_comparison_progress(self, manifest):
         if manifest["id"] != self._comparison_active:

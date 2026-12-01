@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from comfy_orchestrator import core, image_prompts
+from comfy_orchestrator import core, image_prompts, comparison_restore
 from comfy_orchestrator.model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, ImageModelChoice
 from comfy_orchestrator.model_registry import registration, image_key
 from comfy_orchestrator.model_comparison import (
@@ -170,6 +170,102 @@ class ModelComparisonTests(unittest.TestCase):
         self.assertEqual(done["status"],"error")
         self.assertEqual(calls,[])
         controller.generate_prepared.assert_not_called()
+
+    def test_restore_preserves_saved_recommended_values_and_editable_frame(self):
+        saved = self.targets()
+        saved[0]["overrides"].update(steps=37, cfg=6.25)
+        group = self.store.create("scene", saved, "recommended", prompt_strategy="optimized")
+        common, keys = comparison_restore.controls(group)
+        self.assertEqual(common["seed"], 123)
+        self.assertEqual(common["steps"], 37)
+        self.assertEqual(keys, [(t["workflow_id"], t["overrides"].get("checkpoint_model")) for t in saved])
+        new = self.targets(seed=456, width=1280)
+        restored = comparison_restore.restore_recommended(new, saved)
+        self.assertEqual(restored[0]["overrides"]["steps"], 37)
+        self.assertEqual(restored[0]["overrides"]["cfg"], 6.25)
+        self.assertEqual(restored[0]["overrides"]["seed"], 456)
+        self.assertEqual(restored[0]["overrides"]["width"], 1280)
+        self.assertEqual(new[0]["overrides"]["steps"], 28)
+        self.assertEqual(comparison_restore.restore_recommended(self.targets((WAI, FAST)), saved),
+                         self.targets((WAI, FAST)))
+
+    def test_input_snapshot_is_restorable_even_without_completed_images(self):
+        source = Path(self.temp.name) / "composition.png"
+        source.write_bytes(b"original composition")
+        targets = self.targets()
+        group = self.store.create("scene", targets, "recommended")
+        cfg = self.config
+        cfg["llm"]["model"] = "test-model"
+        cfg["llm"]["structured_output_format"] = "toon"
+        cfg["llm"]["base_url"] = "http://private.invalid"
+        cfg["llm"]["api_key"] = "not-to-be-saved"
+        context = {"composition_image": source, "character_references": (),
+                   "character_traits": "white hair", "character_analysis": None}
+        comparison_restore.capture(self.store, group, context, cfg, False)
+        source.write_bytes(b"changed later")
+        source.unlink()
+        loaded = self.store.read(group["id"])
+        restored, llm, warnings = comparison_restore.restore_context(self.store, loaded)
+        self.assertEqual(restored["composition_image"].read_bytes(), b"original composition")
+        self.assertEqual(restored["character_traits"], "white hair")
+        self.assertEqual(llm["model"], "test-model")
+        self.assertEqual(llm["structured_output_format"], "toon")
+        self.assertFalse(llm["use_prompt_cache"])
+        self.assertNotIn("api_key", llm)
+        self.assertNotIn("base_url", llm)
+        self.assertEqual(warnings, [])
+        loaded["input_snapshot"]["composition_image"] = "../escape.png"
+        with self.assertRaises(core.OrchestratorError):
+            comparison_restore.restore_context(self.store, loaded)
+
+    def test_legacy_comparison_context_uses_linked_history_and_discloses_missing_settings(self):
+        group = self.store.create("scene", self.targets(), "recommended")
+        context, llm, warnings = comparison_restore.restore_context(self.store, group)
+        self.assertIsNone(context)
+        self.assertEqual(llm, {})
+        self.assertEqual(len(warnings), 2)
+        source = Path(self.temp.name) / "composition.png"
+        source.write_bytes(b"legacy source")
+        image = self.history.outputs / "legacy.png"
+        image.write_bytes(b"result")
+        self.history.record(prompt_id="legacy-compare", workflow_id=WAI_ID, kind="t2i",
+                            request_text="scene", parameters=group["targets"][0]["overrides"],
+                            images=[image], composition_image=source, character_traits="blue eyes",
+                            comparison_group_id=group["id"], comparison_index=0)
+        source.unlink()
+        context, llm, warnings = comparison_restore.restore_context(self.store, group)
+        self.assertEqual(context["character_traits"], "blue eyes")
+        self.assertEqual(context["composition_image"].read_bytes(), b"legacy source")
+        self.assertEqual(llm, {})
+        self.assertEqual(len(warnings), 1)
+
+    def test_exact_prompt_replay_uses_new_group_without_llm(self):
+        original = self.store.create("scene", self.targets(), "recommended")
+        controller, _ = self.fake_controller(original)
+        with patch("comfy_orchestrator.model_comparison.preflight"):
+            done = run_comparison(controller, self.store, original)
+        self.assertEqual(done["status"], "completed", done.get("message"))
+        replay = self.store.create(done["request"], comparison_restore.replay_targets(done),
+                                   done["policy"], replay_of=done["id"])
+        context, _, _ = comparison_restore.restore_context(self.store, done)
+        controller, calls = self.fake_controller(replay)
+        with patch("comfy_orchestrator.model_comparison.preflight"), \
+                patch("comfy_orchestrator.model_comparison.plan_optimized") as plan:
+            result = run_comparison(controller, self.store, replay, **context)
+        self.assertEqual(result["status"], "completed", result.get("message"))
+        self.assertNotEqual(result["id"], done["id"])
+        self.assertEqual(result["replay_of"], done["id"])
+        self.assertEqual(calls, [0, 1, 2])
+        controller.generate.assert_not_called()
+        plan.assert_not_called()
+        self.assertEqual([t["parameters"] for t in result["targets"]],
+                         [t["parameters"] for t in done["targets"]])
+        self.assertEqual([t["status"] for t in self.store.read(done["id"])["targets"]],
+                         ["completed"] * 3)
+        broken = self.store.read(done["id"])
+        broken["targets"][0]["parameters"]["seed"] = 999
+        with self.assertRaises(core.OrchestratorError):
+            comparison_restore.replay_targets(broken)
 
     def test_old_comparison_manifest_remains_readable(self):
         group = self.store.create("test",self.targets(),"recommended")

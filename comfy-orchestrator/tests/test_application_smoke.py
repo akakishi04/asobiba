@@ -71,6 +71,27 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertEqual(str(app.comparison_window.strategy_box.cget("state")), "disabled")
                     app.comparison_window.set_busy(False)
                     self.assertEqual(str(app.comparison_window.strategy_box.cget("state")), "readonly")
+                    self.assertEqual(str(app.comparison_window.restore_button.cget("state")), "disabled")
+                    self.assertEqual(str(app.comparison_window.replay_button.cget("state")), "disabled")
+                    # Restore the entire comparison form, not just the preview.
+                    from comfy_orchestrator.model_comparison import prepare_targets
+                    window = app.comparison_window
+                    targets = prepare_targets(config["workflows"], window.choices[:2], (),
+                                              width=1280, height=720, seed=987, camera={"azimuth":"right"})
+                    group = app.comparison_store.create("restore test", targets, "recommended",
+                                                        prompt_strategy="optimized")
+                    window.show_manifest(group, active=False)
+                    self.assertEqual(str(window.restore_button.cget("state")), "normal")
+                    with patch.object(window, "on_restore", return_value=True) as restore:
+                        window._restore()
+                        restore.assert_called_once()
+                    self.assertEqual(window.seed_var.get(), "987")
+                    self.assertEqual(window.width_var.get(), "1280")
+                    self.assertEqual(window.height_var.get(), "720")
+                    self.assertEqual(window.camera, {"azimuth":"right"})
+                    self.assertEqual(window.prompt_strategy.get(), "モデル別最適化")
+                    self.assertEqual(window.restored_targets, targets)
+                    self.assertEqual(len(window.models.curselection()), 2)
                     app._close_model_comparison()
                     self.assertIsNone(app.comparison_window)
                     for mode in ("video", "continuous", "image"):

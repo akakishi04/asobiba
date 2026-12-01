@@ -1,6 +1,7 @@
 """Independent model-comparison workspace; all generation uses the shared worker."""
 from __future__ import annotations
 
+import copy
 import tkinter as tk
 from tkinter import ttk, messagebox
 
@@ -8,7 +9,7 @@ from .comparison import ComparisonWindow, Image, ImageOps, ImageTk
 from .model_comparison import POLICIES, MAX_MODELS, STRATEGIES
 from .parameters import OrchestratorError
 from .prompt_viewer import show_image_prompt_formats
-from . import camera_spec
+from . import camera_spec, comparison_restore
 from .camera_ui import choose_camera
 
 STATUS = {"pending": "未生成", "running": "生成中", "completed": "完了",
@@ -18,7 +19,8 @@ STATUS = {"pending": "未生成", "running": "生成中", "completed": "完了",
 
 class ModelComparisonWindow(tk.Toplevel):
     def __init__(self, parent, store, choices, *, width, height, seed, steps, cfg,
-                 on_start, on_cancel, on_adjust, on_open, on_close, camera=None):
+                 on_start, on_cancel, on_adjust, on_open, on_close, camera=None,
+                 on_restore=None, on_replay=None):
         super().__init__(parent)
         self.title("画像モデル比較 | Asobiba")
         self.geometry("1200x850")
@@ -27,6 +29,9 @@ class ModelComparisonWindow(tk.Toplevel):
         self.camera = camera_spec.normalize(camera)
         self.on_start, self.on_cancel = on_start, on_cancel
         self.on_adjust, self.on_open, self.on_close = on_adjust, on_open, on_close
+        self.on_restore, self.on_replay = on_restore, on_replay
+        self.restored_targets = None
+        self.restored_policy = None
         self.choices = ()
         self.busy = False
         self.own_task = False
@@ -58,6 +63,10 @@ class ModelComparisonWindow(tk.Toplevel):
         self.group_box.bind("<<ComboboxSelected>>", self._load_selected)
         self.reload_button = ttk.Button(bar, text="履歴更新", command=self._refresh_current)
         self.reload_button.pack(side="left")
+        self.restore_button = ttk.Button(bar, text="全条件復元", command=self._restore)
+        self.restore_button.pack(side="left", padx=(6, 0))
+        self.replay_button = ttk.Button(bar, text="保存プロンプトで再生成", command=self._replay)
+        self.replay_button.pack(side="left", padx=(6, 0))
         self.close_button = ttk.Button(bar, text="閉じる", command=self._close)
         self.close_button.pack(side="right", padx=(6, 0))
 
@@ -137,6 +146,12 @@ class ModelComparisonWindow(tk.Toplevel):
         self.cancel_button.configure(state="normal" if self.busy and self.own_task else "disabled")
         self.group_box.configure(state="disabled" if self.busy else "readonly")
         self.reload_button.configure(state=state)
+        self.restore_button.configure(state="normal" if not self.busy and self.manifest is not None
+                                      and self.on_restore is not None else "disabled")
+        self.replay_button.configure(state="normal" if not self.busy and self.manifest is not None
+                                     and self.on_replay is not None and all(
+                                         isinstance(t.get("parameters"), dict) for t in self.manifest["targets"])
+                                     else "disabled")
         self.policy_box.configure(state="disabled" if self.busy else "readonly")
         self.strategy_box.configure(state="disabled" if self.busy else "readonly")
         self.camera_button.configure(state=state, text="画角設定済…" if self.camera else "画角…")
@@ -167,13 +182,61 @@ class ModelComparisonWindow(tk.Toplevel):
             policy = next(k for k, label in POLICIES.items() if label == self.policy.get())
             common = policy == "common"
             strategy = next(k for k, label in STRATEGIES.items() if label == self.prompt_strategy.get())
+            saved = self.restored_targets
+            if saved is not None:
+                by_key = {(c.workflow_id, c.filename or None): c for c in chosen}
+                ordered = [comparison_restore.target_key(t) for t in saved]
+                if set(ordered) == set(by_key):
+                    chosen = tuple(by_key[key] for key in ordered)
+                else:
+                    saved = None
             self.on_start(chosen, width=int(self.width_var.get()), height=int(self.height_var.get()),
                           seed=int(self.seed_var.get()) if self.seed_var.get().strip() else None,
                           policy=policy, steps=int(self.steps_var.get()) if common else None,
                           cfg=float(self.cfg_var.get()) if common else None, camera=dict(self.camera),
-                          prompt_strategy=strategy)
+                          prompt_strategy=strategy,
+                          restored_targets=copy.deepcopy(saved) if policy == self.restored_policy == "recommended" else None)
         except (ValueError, OSError, OrchestratorError) as exc:
             messagebox.showwarning("比較生成", str(exc), parent=self)
+
+    def _restore(self, index=None):
+        if self.busy or self.manifest is None or self.on_restore is None:
+            return
+        try:
+            manifest = self.store.resolved(self.store.read(self.manifest["id"]))
+            common, keys = comparison_restore.controls(manifest)
+            by_key = {(c.workflow_id, c.filename or None): i for i, c in enumerate(self.choices)}
+            wanted = keys if index is None else [keys[index]]
+            if any(key not in by_key for key in wanted):
+                raise OrchestratorError("履歴の比較モデルが現在のモデル一覧にありません。モデル一覧を更新してください")
+            if not self.on_restore(manifest, index):
+                return
+            if index is not None:
+                return
+            by_key = {(c.workflow_id, c.filename or None): i for i, c in enumerate(self.choices)}
+            self.models.selection_clear(0, "end")
+            for key in keys:
+                self.models.selection_set(by_key[key])
+            for key in ("width", "height", "seed", "steps", "cfg"):
+                getattr(self, key + "_var").set(str(common[key]))
+            self.camera = common["camera"]
+            self.policy.set(POLICIES[manifest["policy"]])
+            self.prompt_strategy.set(STRATEGIES[manifest.get("prompt_strategy", "shared")])
+            self.restored_targets = copy.deepcopy(manifest["targets"])
+            self.restored_policy = manifest["policy"]
+            self.status.set("比較条件を復元しました。比較生成で現在のプロンプト生成方式を実行します。")
+            self._sync_state()
+        except (OSError, ValueError, OrchestratorError, KeyError, IndexError, TypeError) as exc:
+            messagebox.showwarning("比較履歴の復元", str(exc), parent=self)
+
+    def _replay(self):
+        if self.busy or self.manifest is None or self.on_replay is None:
+            return
+        try:
+            manifest = self.store.resolved(self.store.read(self.manifest["id"]))
+            self.on_replay(manifest)
+        except (OSError, ValueError, OrchestratorError, KeyError, TypeError) as exc:
+            messagebox.showwarning("比較再生成", str(exc), parent=self)
 
     def refresh_groups(self):
         manifests = self.store.recent()
@@ -232,10 +295,12 @@ class ModelComparisonWindow(tk.Toplevel):
         else:
             status_text = STATUS.get(status, status)
         self.status.set(f"{status_text}  {count}/{len(targets)}件  {manifest.get('message', '')}")
+        self._sync_state()
         params = targets[0]["overrides"]
         request = str(manifest.get("request", "")).replace("\n", " ")
         self.summary.set(f"{params.get('width')}×{params.get('height')} · Seed {params.get('seed')} · "
-                         f"{POLICIES.get(manifest.get('policy'), '')} · {STRATEGIES.get(manifest.get('prompt_strategy', 'shared'), '')}\n"
+                         f"{POLICIES.get(manifest.get('policy'), '')} · {STRATEGIES.get(manifest.get('prompt_strategy', 'shared'), '')}"
+                         + (" · 保存プロンプト再生成" if manifest.get("replay_of") else "") + "\n"
                          + ("画角: " + camera_spec.summary(params[camera_spec.KEY]) + "\n" if params.get(camera_spec.KEY) else "")
                          + request[:160])
         paths = [self.store.images_for(t) for t in targets]
@@ -279,6 +344,10 @@ class ModelComparisonWindow(tk.Toplevel):
                 self, t["parameters"], t["workflow_id"]))
             prompt.pack(side="left", padx=(0, 4))
             self._result_widgets.append((prompt, bool(target.get("parameters"))))
+            if self.on_restore is not None:
+                restore = ttk.Button(buttons, text="単体復元", command=lambda n=i: self._restore(n))
+                restore.pack(side="left", padx=(0, 4))
+                self._result_widgets.append((restore, bool(target.get("parameters"))))
             if path:
                 button = ttk.Button(buttons, text="開く", command=lambda p=path: self.on_open(p))
                 button.pack(side="left", padx=(0, 4))

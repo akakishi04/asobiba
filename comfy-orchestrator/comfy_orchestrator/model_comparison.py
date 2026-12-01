@@ -19,6 +19,8 @@ from .workflow_registry import sdxl_checkpoint_kind, split_checkpoint_option
 from .comfy_client import ComfyUI
 from .model_prompt_profiles import STRATEGIES, normalize_strategy, profile_for
 from .model_runtime import release_comfy_before_llm
+from . import comparison_restore
+from .workflow_registry import validate_plan
 
 COMPARISON_IDS = frozenset({WAI_ID, ANIMA_ID, QWEN_ID, QWEN_FAST_ID, NETA_ID, QWEN21_ID})
 MAX_MODELS = 4
@@ -181,13 +183,17 @@ class ComparisonStore:
             raise OrchestratorError("比較グループIDが不正です")
         return self.root / (group_id + ".json")
 
-    def create(self, request, targets, policy, prompt_strategy="shared"):
+    def create(self, request, targets, policy, prompt_strategy="shared", *, replay_of=None):
         prompt_strategy = normalize_strategy(prompt_strategy)
+        if replay_of is not None and not valid_group_id(replay_of):
+            raise OrchestratorError("比較再生成元のIDが不正です")
         manifest = {"version": 1, "id": uuid.uuid4().hex,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "request": request, "policy": policy, "prompt_strategy": prompt_strategy,
                     "status": "preparing",
                     "message": "", "targets": copy.deepcopy(targets)}
+        if replay_of is not None:
+            manifest["replay_of"] = replay_of
         self.save(manifest)
         return manifest
 
@@ -219,6 +225,8 @@ class ComparisonStore:
                     or value.get("policy") not in POLICIES
                     or value.get("prompt_strategy", "shared") not in STRATEGIES
                     or ("visual_intent" in value and not isinstance(value["visual_intent"], dict))
+                    or ("input_snapshot" in value and not isinstance(value["input_snapshot"], dict))
+                    or ("replay_of" in value and not valid_group_id(value["replay_of"]))
                     or not 2 <= len(value["targets"]) <= MAX_MODELS
                     or any(not isinstance(t, dict) or not isinstance(t.get("label"), str)
                            or t.get("workflow_id") not in COMPARISON_IDS
@@ -290,7 +298,7 @@ class ComparisonStore:
 
 def run_comparison(controller, store, manifest, *, composition_image=None,
                    character_references=(), character_traits=None, character_analysis=None,
-                   on_update=None):
+                   on_update=None, use_prompt_cache=False):
     """Never enqueue another job after an ambiguous failure or cancellation."""
     targets = manifest["targets"]
     active = None
@@ -308,19 +316,32 @@ def run_comparison(controller, store, manifest, *, composition_image=None,
                          for i, p in enumerate(character_references))
             context = {"composition_image": composition, "character_references": refs,
                        "character_traits": character_traits, "character_analysis": character_analysis}
+            # Snapshot the frozen request inputs even if preflight/LLM later
+            # fails. This is a new comparison, not a mutation of its source.
+            comparison_restore.capture(store, manifest, context, controller.config, use_prompt_cache)
             comfy = ComfyUI(controller.config["comfyui"])
             workflows = controller.config["workflows"]
+            replay = "replay_of" in manifest
+            replay_rows = comparison_restore.replay_targets(manifest) if replay else None
             for target in targets:
                 check_cancel(controller.cancel_event)
                 workflow = target["workflow_id"]
                 entry = workflows[workflow]
-                clean, _ = camera_spec.split(target["overrides"], {workflow})
+                clean, _ = camera_spec.split(target["parameters"] if replay else target["overrides"], {workflow})
+                if replay:
+                    clean, _ = image_prompts.split_saved(clean, workflow)
                 inputs, options = split_checkpoint_option(clean, {workflow})
                 params = {**entry.get("defaults", {}), **inputs}
+                if replay:
+                    _, params = validate_plan({"workflow_id": workflow, "parameters": params},
+                                              {workflow: entry}, False)
                 template = build_template(controller.config_path, entry, workflow, params, {}, options, final=True)
                 preflight(comfy, controller.config, workflow, entry, template, options)
             strategy = normalize_strategy(manifest.get("prompt_strategy", "shared"))
-            if strategy == "optimized":
+            if replay:
+                controller.note("比較生成: 保存済みプロンプト・Seed・設定を再使用（LLMは使用しません）")
+                prepared = [row["parameters"] for row in replay_rows]
+            elif strategy == "optimized":
                 result = plan_optimized(controller, comfy, targets, manifest["request"], composition, character_traits)
                 prepared = project_optimized_pairs(result, targets, workflows)
                 manifest["visual_intent"] = copy.deepcopy(result["visual_intent"])
