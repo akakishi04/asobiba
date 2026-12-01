@@ -115,7 +115,7 @@ def candidate(plan, workflows):
 
 def review(client, instance, plan, workflows, *, request, character_traits,
            observation, reference_role, scene_plan=None, visual_intent=None, model_policy=None,
-           progress=None, cancel_event=None):
+           pair_validator=None, progress=None, cancel_event=None):
     check_cancel(cancel_event)
     workflow, fmt, pairs = candidate(plan, workflows)
     warnings = tag_warnings(pairs["tags"]) if "tags" in pairs else []
@@ -140,6 +140,8 @@ def review(client, instance, plan, workflows, *, request, character_traits,
         if set(reply) != set(image_prompts.FORMATS):
             raise OrchestratorError("画像プロンプト照合: タグ・自然文の両形式だけを返してください")
         checked = {key: image_prompts.pair(reply[key]) for key in image_prompts.FORMATS}
+        if pair_validator is not None:
+            checked = pair_validator(checked)
         # Check executable mixed conditioning as well; preserve all model settings.
         image_prompts.bind_bundle(workflow, checked[fmt], checked[image_prompts.other_format(fmt)])
         return checked

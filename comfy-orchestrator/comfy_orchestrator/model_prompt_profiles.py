@@ -1,6 +1,8 @@
 """Model-family-specific T2I prompt compilation, with immutable shared intent."""
 from __future__ import annotations
 
+import re
+
 from . import camera_spec, image_prompts, image_prompt_quality, scene_constraints, structured_format, visual_intent
 from .llm_usage import prompt_profile_scope
 from .model_profiles import WAI_ID, ANIMA_ID, NETA_ID, QWEN_ID, QWEN_FAST_ID, QWEN21_ID
@@ -10,7 +12,7 @@ from .workflow_registry import sdxl_checkpoint_kind
 
 STRATEGIES = {"shared": "共通プロンプト", "optimized": "モデル別最適化"}
 PROFILES = {
-    WAI_ID: "sdxl_tags_v1",
+    WAI_ID: "sdxl_tags_v2",
     ANIMA_ID: "anima_hybrid_v1",
     NETA_ID: "neta_hybrid_v1",
     QWEN_ID: "qwen2512_natural_v1",
@@ -18,13 +20,34 @@ PROFILES = {
     QWEN21_ID: "qwen21_natural_v1",
 }
 PROFILE_POLICIES = {
-    "sdxl_tags_v1": (
-        "SDXL anime/Illustrious-style conditioning: prioritize concise, recognizable comma-separated "
-        "English visual tags, subject ownership, exact outfit and hair details, action and readable "
-        "composition. Use a short relational clause where tags cannot express a spatial relation. "
-        "Do not use Pony score tags or a long boilerplate quality list. For a scene with a single "
-        "person and a reflection, distinguish the one physical person from the derived image; "
-        "avoid count tags that suppress a requested reflection."
+    # Retain the v1 name as historical metadata; newly compiled SDXL uses v2.
+    "sdxl_tags_v2": (
+        "WAI / Illustrious TAG-FIRST conditioning. The executable tags Positive and Negative "
+        "must be comma-separated concise visual concepts, NOT a prose paragraph. The alternate "
+        "natural pair is descriptive English for inspection; do not paste it into tags. "
+        "Use recognizable Danbooru-style tags where they express the actual intent; order: "
+        "physical subject count / identity, exact visible appearance and clothing, expression, "
+        "action and pose, gaze, camera and framing, objects and setting, lighting and style. "
+        "Preserve hair base color and tip/gradient colors separately, exact hairstyle and garment "
+        "details. Express petite/slender or other requested body traits without implying chibi, "
+        "younger age, oversized head, or a change in body proportions. Translate abstract line "
+        "style into concrete visible descriptors only if requested. Do not suppress requested "
+        "small build, soft linework, stylization or shadow conditions. Do not invent cute/chibi "
+        "proportions when unspecified. Keep a short relational phrase only when needed for "
+        "spatial meaning that tags cannot express. When the request says look at the viewer "
+        "(e.g. こちらを見る, こっちを見ている), use looking at viewer for the real subject, "
+        "not looking at own reflection. A side camera does not change the gaze target. "
+        "A mirror image is not an extra physical person. Keep requested physical subject count, "
+        "real subject visible outside the mirror, reflection inside the mirror when requested; "
+        "do not substitute a mirror-only portrait or silently change either visible extent. "
+        "Keep requested full-body framing of the actual subject. Do not force a full-body "
+        "reflection when its visible extent is unspecified or explicitly different. "
+        "Quality tags may be a few relevant Illustrious-style terms, not Pony score presets. "
+        "Negatives are short, scene-specific artifact terms or explicit exclusions. Do not "
+        "add broad shadows, heavy shadows, bright colors, complex background, opposing body "
+        "traits, or style restrictions unless supported by the current intent. "
+        "A sentence such as 'A full-body shot of a person who is standing...' belongs in "
+        "natural, not tags. Check tags after any review, retaining both separate formats."
     ),
     "sdxl_turbo_tags_v1": (
         "SDXL Turbo conditioning: use particularly concise concrete visual phrases with essential "
@@ -103,6 +126,31 @@ def compile_policy(profile):
             + image_prompts.CLOTHING_FIDELITY_POLICY + scene_constraints.COMPILATION_POLICY)
 
 
+# Deliberately conservative: reject unmistakable paragraphs, not legitimate
+# short relational clauses, weighted tags, or user-requested visual attributes.
+_PROSE_SHOT = re.compile(
+    r"(?:^|[,\n])\s*(?:a\s+)?(?:full[- ]body|close[- ]up|medium|wide)\s+shot\s+of\s+[^,.!\n]{45,}",
+    re.I,
+)
+_PROSE_SUBJECT = re.compile(
+    r"(?:^|[.!?\n]\s+)(?:she|he|they|the character|the person|the subject)\s+"
+    r"(?:is|are|has|have|wears|stands|looks|places|holds)\b[^.!?\n]{12,}[.!?]",
+    re.I,
+)
+
+
+def validate_profile_pairs(profile, pairs):
+    if profile != "sdxl_tags_v2":
+        return pairs
+    for field in image_prompts.FIELDS:
+        text = pairs["tags"][field]
+        if _PROSE_SHOT.search(text) or len(_PROSE_SUBJECT.findall(text)) >= 2:
+            raise OrchestratorError(
+                f"WAIタグ形式 {field}: 自然文段落をタグへ混入させないでください。"
+                "短い視覚タグと必要最小限の関係句に分解し、長い文は natural だけに記述してください")
+    return pairs
+
+
 def compile_pairs(client, instance, intent, target, workflows, *, review=False,
                   progress=None, cancel_event=None):
     check_cancel(cancel_event)
@@ -123,6 +171,7 @@ def compile_pairs(client, instance, intent, target, workflows, *, review=False,
         if not isinstance(reply, dict) or set(reply) != set(image_prompts.FORMATS):
             raise OrchestratorError("モデル別最適化: タグ・自然文の両形式が必要です")
         pairs = {key: image_prompts.pair(reply[key]) for key in image_prompts.FORMATS}
+        validate_profile_pairs(profile, pairs)
         image_prompts.bind_bundle(workflow, pairs[fmt], pairs[image_prompts.other_format(fmt)])
         return pairs
 
@@ -142,6 +191,7 @@ def compile_pairs(client, instance, intent, target, workflows, *, review=False,
                 character_traits=context["approved_character_traits"],
                 observation=context["observed_composition"], reference_role=context["reference_role"],
                 scene_plan=intent["scene"], visual_intent=intent, model_policy=policy,
+                pair_validator=lambda pairs: validate_profile_pairs(profile, pairs),
                 progress=progress, cancel_event=cancel_event)
             pairs = validate({fmt: image_prompts.active_pair(checked["parameters"]),
                               image_prompts.other_format(fmt): checked[image_prompts.ALT]})

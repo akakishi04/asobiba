@@ -90,6 +90,26 @@ class ModelPromptProfilesTests(unittest.TestCase):
         scene_constraints.validate(result["scene"],has_observation=False,has_approved=True)
         self.assertEqual(result["context"]["user_request"],REQUEST)
 
+    def test_wai_profile_rejects_prose_but_preserves_requested_features(self):
+        self.assertEqual(profiles.profile_for(WAI_ID), "sdxl_tags_v2")
+        policy = profiles.compile_policy("sdxl_tags_v2")
+        self.assertIn("looking at viewer", policy)
+        self.assertIn("not looking at own reflection", policy)
+        self.assertIn("Do not suppress requested", policy)
+        natural = {"positive_prompt": "A person wears a blue uniform. She touches a mirror.",
+                   "negative_prompt": "No heavy shadows."}
+        tags = {"positive_prompt": "1person, petite, white hair, pink hair tips, police uniform, hand touching mirror, looking at viewer, full body, soft linework",
+                "negative_prompt": "heavy shadows, extra limbs"}
+        pairs = {"tags": tags, "natural": natural}
+        self.assertIs(profiles.validate_profile_pairs("sdxl_tags_v2", pairs), pairs)
+        wrong = {"tags": dict(tags, positive_prompt=(
+            "full-body shot of a person with a round face and long twin tails in pale pink colors, "
+            "blue uniform. She is standing in front of a mirror. The character looks toward her own reflection.")),
+                 "natural": natural}
+        with self.assertRaises(core.OrchestratorError):
+            profiles.validate_profile_pairs("sdxl_tags_v2", wrong)
+        self.assertIs(profiles.validate_profile_pairs("qwen21_natural_v1", wrong), wrong)
+
     def test_profiles_are_distinct_and_preserve_host_authority(self):
         names = [profiles.profile_for(t["workflow_id"],t["overrides"].get("checkpoint_model"))
                  for t in self.targets]
