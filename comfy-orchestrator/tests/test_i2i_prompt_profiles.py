@@ -297,6 +297,7 @@ class SavedHistoryPromptTests(unittest.TestCase):
             _update_generation_controls=lambda: None,
             _log=lambda _msg: None,
         )
+        state._restore_history_entry = lambda item: gui.Application._restore_history_entry(state, item)
         gui.Application._restore_selected_history(state)
         self.assertEqual(state.i2i_profile.get(), "従来 (比較用)")
         self.assertEqual(state.prompt.value, entry.request_text)

@@ -262,6 +262,7 @@ class HistoryGuiActionsTests(unittest.TestCase):
                     self.lines.append(msg)
 
             fake = App()
+            fake._restore_history_entry = lambda item: gui.Application._restore_history_entry(fake, item)
             gui.Application._restore_selected_history(fake)
             self.assertEqual(fake.prompt.text, "服を赤にして")
             self.assertEqual(fake.workflow.get(), "wai_i2i_basic")

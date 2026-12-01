@@ -140,6 +140,7 @@ class H3ProfileTests(unittest.TestCase):
                     h3_size=Var(), h3_duration=Var(), h3_profile=Var(), status=Var(),
                     _one_history=lambda: entry, _update_generation_controls=Mock(), _log=Mock(),
                 )
+                state._restore_history_entry = lambda item: gui.Application._restore_history_entry(state, item)
                 gui.Application._restore_selected_history(state)
                 self.assertEqual(state.h3_profile.get(), pp.H3_PROFILE_LABELS[expected])
                 self.assertEqual(state.seed.get(), "7")
