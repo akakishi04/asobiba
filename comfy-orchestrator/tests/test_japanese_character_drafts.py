@@ -215,6 +215,10 @@ class JapaneseDraftTests(unittest.TestCase):
         def fake_request(_settings, route, payload=None):
             requests.append((route, payload))
             if route == "/v1/chat/completions":
+                if payload["response_format"]["json_schema"]["name"] == "image_character_defaults":
+                    return {"choices": [{"message": {"content": json.dumps({
+                        "keep_all": True, "retained_defaults": "", "omitted_summary": "",
+                    })}}]}
                 return {"choices": [{"message": {"content": json.dumps({
                     "workflow_id": "wai_t2i_basic",
                     "parameters": {"positive_prompt": "black bob, round face, blue eyes"},
@@ -232,9 +236,12 @@ class JapaneseDraftTests(unittest.TestCase):
                 "新しい衣装で立っている", workflows, None,
                 character_traits="髪色は黒色。丸い顔立ちで、髪は短いボブ。",
             )
-        user_message = requests[0][1]["messages"][1]["content"]
-        self.assertIn("髪色は黒色。", user_message)
-        self.assertIn("新しい衣装で立っている", user_message)
+        self.assertEqual(requests[0][1]["response_format"]["json_schema"]["name"], "image_character_defaults")
+        self.assertEqual(requests[1][1]["response_format"]["json_schema"]["name"], "comfy_plan")
+        for _, payload in requests[:2]:
+            user_message = payload["messages"][1]["content"]
+            self.assertIn("髪色は黒色。", user_message)
+            self.assertIn("新しい衣装で立っている", user_message)
 
 
 
