@@ -39,7 +39,10 @@ CLOTHING_FIDELITY_POLICY = (
     "or outfit identifier if requested, but never rely on the name alone when details are provided. "
     "Do not add or replace clothing to match a default style. Do not introduce contradictory colors, "
     "layers or negatives. Give explicit costume attributes priority over decorative quality tags. "
-    "A newer explicit user instruction overrides only the affected approved trait; preserve the rest. "
+    "The current explicit user request MUST override conflicting character defaults. "
+    "Replace rather than combine contradictory garments, colors, hairstyles or other attributes; "
+    "remove superseded dependent details and incompatible negatives in BOTH formats. "
+    "Preserve only unaffected compatible defaults; never revive a discarded default. "
     "Never guess unspecified or unseen details, or copy clothes from pose/composition-only references."
 )
 

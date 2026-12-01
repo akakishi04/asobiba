@@ -113,14 +113,25 @@ class ModelPromptProfilesTests(unittest.TestCase):
                 client=lmstudio.LMStudio(settings)
                 sent=[]; compiled=[]
                 shared=[]
+                request = REQUEST + "。白いドレスを着る"
+                sheet = "white hair, navy police uniform, gold badge"
+                effective = "white hair"
                 def send(settings,route,payload):
                     self.assertEqual(route,"/v1/chat/completions")
                     self.assertEqual(payload["model"],"instance")
                     name=payload["response_format"]["json_schema"]["name"]
                     sent.append(name)
                     data=json.loads(payload["messages"][1]["content"])
-                    if name=="image_visual_intent":
-                        self.assertEqual(data["user_request"],REQUEST)
+                    if name != "image_character_defaults":
+                        self.assertNotIn("navy police uniform", payload["messages"][1]["content"])
+                        self.assertNotIn("gold badge", payload["messages"][1]["content"])
+                    if name=="image_character_defaults":
+                        self.assertEqual(data["current_user_request"],request)
+                        self.assertEqual(data["stored_character_defaults"],sheet)
+                        answer={"keep_all":False,"retained_defaults":effective,
+                                "omitted_summary":"衣装を今回のドレスに変更"}
+                    elif name=="image_visual_intent":
+                        self.assertEqual(data["user_request"],request)
                         self.assertEqual(data["host_camera"],CAMERA)
                         self.assertEqual(data["frame"],{"width":1280,"height":720})
                         self.assertEqual(data["approved_character_traits"],"white hair")
@@ -145,10 +156,11 @@ class ModelPromptProfilesTests(unittest.TestCase):
                 with patch.object(client,"_ensure_loaded",return_value="instance") as load, \
                         patch.object(client,"unload_selected") as unload, \
                         patch.object(lmstudio,"_request",side_effect=send):
-                    result=client.interpret(REQUEST,self.selected,None,character_traits="white hair",
+                    result=client.interpret(request,self.selected,None,character_traits=sheet,
                                             comparison_targets=self.targets)
                 load.assert_called_once()
                 unload.assert_called_once()
+                self.assertEqual(sent.count("image_character_defaults"),1)
                 self.assertEqual(sent.count("image_visual_intent"),1)
                 self.assertEqual(sent.count("image_model_prompt_compile"),4)
                 self.assertEqual(sent.count("image_prompt_fidelity_review"),4 if review else 0)

@@ -250,6 +250,11 @@ class MultiImageInferenceTests(unittest.TestCase):
         def fake_request(_settings, route, payload=None):
             calls.append((route, payload))
             if route == "/v1/chat/completions":
+                name = payload["response_format"]["json_schema"]["name"]
+                if name == "image_character_defaults":
+                    return {"choices": [{"message": {"content": json.dumps({
+                        "keep_all": True, "retained_defaults": "", "omitted_summary": "",
+                    })}}]}
                 return {"choices": [{"message": {"content": json.dumps({
                     "workflow_id": "wai_t2i_basic",
                     "parameters": {"positive_prompt": "1girl, black bob"},
@@ -264,9 +269,10 @@ class MultiImageInferenceTests(unittest.TestCase):
                 "person at café", {"wai_t2i_basic": config["workflows"]["wai_t2i_basic"]},
                 None, character_traits="short black hair, blue eyes",
             )
-        user_text = calls[0][1]["messages"][1]["content"]
+        self.assertEqual(calls[0][1]["response_format"]["json_schema"]["name"], "image_character_defaults")
+        user_text = calls[1][1]["messages"][1]["content"]
         self.assertIn("short black hair, blue eyes", user_text)
-        self.assertIn("USER-APPROVED", calls[0][1]["messages"][0]["content"])
+        self.assertIn("USER-APPROVED", calls[1][1]["messages"][0]["content"])
         self.assertNotIn("variable_traits", user_text)
 
 

@@ -27,7 +27,7 @@ from .model_runtime import record_model_event
 from .prompt_inference import (structured_payload, read_json_reply, request_compatible, request_validated,
                                image_reasoning_option, image_reasoning_description,
                                token_policy_description)
-from . import h3_prompt, structured_format, image_prompt_quality, scene_constraints
+from . import h3_prompt, structured_format, image_prompt_quality, scene_constraints, character_defaults
 from .prompt_profiles import (
     DEFAULT_T2I_PROFILE, T2I_PROFILE_LEGACY,
     DEFAULT_I2I_PROFILE, I2I_PROFILE_LEGACY,
@@ -344,12 +344,12 @@ class LMStudio:
                 "The reference pictures themselves are NOT available here "
                 "unless separately supplied as the source/composition image. "
                 "Do not borrow variable or uncertain traits from the analysis. "
-                "Include the approved traits faithfully in the positive_prompt "
-                "as concrete concise visual tags. For I2I, preserve the original "
+                "Use only compatible retained character defaults as concrete visual details "
+                "in the model's intended format. For I2I, preserve the original "
                 "image unless the user explicitly requests modifications; "
-                "the confirmed character features guide identity, not a "
-                "redesign. An explicit newer user instruction may override a "
-                "sheet trait for this generation. Do not add other unseen traits."
+                "the confirmed character features guide identity, not a redesign. "
+                "The current user request MUST override every conflicting default for "
+                "this generation. Do not add other unseen traits." + character_defaults.PRIORITY_POLICY
             )
         if video_only and character_traits is not None:
             system += (
@@ -388,24 +388,29 @@ class LMStudio:
         still_plan = bool(workflows) and all(entry.get("kind") in ("t2i", "i2i", "inpaint", "pose")
                                              for entry in workflows.values())
         catalog_text = structured_format.serialize(catalog, self.settings, enabled=still_plan)
-        user_text = (
-            f"Available workflows: {catalog_text}\n"
-            f"Reference image routed to ComfyUI: {'yes' if image and not composition_only else 'no'}\n"
-            f"Reference image visible to the LLM: "
-            f"{'yes' if self._has_visual_input else 'no'}\n"
-            f"Reference role: "
-            f"{'composition only (LLM reference)' if composition_only else 'pose and camera only' if pose_only else 'visual reference <Picture 1>, not first frame' if reference_only else 'first frame of video' if video_only else no_image_role if not self._has_visual_input else 'composition of image to edit'}\n"
-            f"{edit_context}"
-            + (
-                "User-confirmed character traits (not inferred by the LLM):\n"
-                + character_traits + "\n"
-                if character_traits else ""
+        def build_user_text(traits):
+            user_text = (
+                f"Available workflows: {catalog_text}\n"
+                f"Reference image routed to ComfyUI: {'yes' if image and not composition_only else 'no'}\n"
+                f"Reference image visible to the LLM: "
+                f"{'yes' if self._has_visual_input else 'no'}\n"
+                f"Reference role: "
+                f"{'composition only (LLM reference)' if composition_only else 'pose and camera only' if pose_only else 'visual reference <Picture 1>, not first frame' if reference_only else 'first frame of video' if video_only else no_image_role if not self._has_visual_input else 'composition of image to edit'}\n"
+                f"{edit_context}"
+                + (
+                    "Compatible character defaults retained from the user-approved sheet "
+                    "(use only when not overridden by the current request):\n"
+                    + traits + "\n"
+                    if traits else ""
+                )
+                + (f"Host video duration: {self.settings['_h3_duration_seconds']:.2f} seconds at 24 FPS.\n" if H3_I2V_ID in workflows and "_h3_duration_seconds" in self.settings else "")
+                + f"User request: {text}"
             )
-            + (f"Host video duration: {self.settings['_h3_duration_seconds']:.2f} seconds at 24 FPS.\n" if H3_I2V_ID in workflows and "_h3_duration_seconds" in self.settings else "")
-            + f"User request: {text}"
-        )
-        if still_plan:
-            user_text = structured_format.compose(user_text, catalog_text)
+            if still_plan:
+                user_text = structured_format.compose(user_text, catalog_text)
+            return user_text
+
+        user_text = build_user_text(character_traits)
         message: dict[str, Any] = {"role": "user", "content": user_text}
         if self._has_visual_input:
             if not image.is_file():
@@ -425,6 +430,17 @@ class LMStudio:
             if progress:
                 progress("LM Studio: モデルを確認・ロード")
             instance_id = self._ensure_loaded()
+            if character_defaults.applies(workflows, character_traits):
+                character_traits = character_defaults.resolve(
+                    self, instance_id, request=text, traits=character_traits,
+                    progress=progress, cancel_event=cancel_event)
+                # Rebuild instead of appending. Discarded defaults must not be
+                # passed to the scene planner, author, model compiler or reviewer.
+                user_text = build_user_text(character_traits)
+                if self._has_visual_input:
+                    message["content"][0]["text"] = user_text
+                else:
+                    message["content"] = user_text
             if self._has_visual_input:
                 if progress:
                     progress("LM Studio: 画像の構図・人物配置・姿勢を項目別に観察中")
