@@ -113,10 +113,13 @@ def policy(spec):
 # Only recognized standalone camera tags are host-replaceable. Never strip
 # weighted/quoted groups or substrings of lighting, anatomy, or object tags.
 _TAG_ALIASES = {
-    ("azimuth", "left"): ("left profile view", "left side view", "from the left side", "from subject's left side"),
-    ("azimuth", "right"): ("right profile view", "right side view", "from the right side", "from subject's right side"),
-    ("elevation", "low"): ("low angle", "low-angle view", "low angle view", "from a low angle"),
-    ("elevation", "high"): ("high angle", "high-angle view", "high angle view", "from a high angle"),
+    ("azimuth", "front"): ("front azimuth", "front azimuth angle"),
+    ("azimuth", "left"): ("left profile view", "left side view", "from the left side", "from subject's left side", "left azimuth", "left azimuth angle"),
+    ("azimuth", "right"): ("right profile view", "right side view", "from the right side", "from subject's right side", "right azimuth", "right azimuth angle"),
+    ("azimuth", "back"): ("rear azimuth", "back azimuth", "rear azimuth angle"),
+    ("elevation", "low"): ("low angle", "low-angle view", "low angle view", "from a low angle", "low elevation", "low camera elevation"),
+    ("elevation", "high"): ("high angle", "high-angle view", "high angle view", "from a high angle", "high elevation", "high camera elevation"),
+    ("elevation", "level"): ("level elevation", "level camera elevation"),
     ("shot_size", "full"): ("full-body shot", "full body shot", "full-body view", "full body view", "full-body"),
     ("lens", "wide"): ("wide angle", "wide-angle lens", "wide angle lens"),
 }
@@ -177,15 +180,65 @@ def _tag_camera(positive, spec):
 # Conservative, same-intent natural aliases. Require camera/framing language,
 # rather than interpreting e.g. "light from below" or "her right hand".
 _NATURAL_ALIASES = {
-    ("azimuth", "left"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+left side\b|\b(?:full[- ]body|wide|medium|close[- ]up)\s+shot\b[^.!?\n]{0,90}\bon the left side of\b",
-    ("azimuth", "right"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+right side\b|\b(?:full[- ]body|wide|medium|close[- ]up)\s+shot\b[^.!?\n]{0,90}\bon the right side of\b",
-    ("elevation", "low"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captures?)\b[^.!?\n]{0,160}\bfrom\s+a\s+low angle\b|\b(?:low[- ]angle (?:view|shot|camera|perspective))\b",
-    ("elevation", "high"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captures?)\b[^.!?\n]{0,160}\bfrom\s+a\s+high angle\b|\b(?:high[- ]angle (?:view|shot|camera|perspective))\b",
+    ("azimuth", "left"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captured)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+left side\b|\b(?:full[- ]body|wide|medium|close[- ]up)\s+shot\b[^.!?\n]{0,90}\bon the left side of\b",
+    ("azimuth", "right"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captured)\s+(?:(?:the subject|her|him|them)\s+)?from\s+(?:the|her|his|their|the subject's)\s+right side\b|\b(?:full[- ]body|wide|medium|close[- ]up)\s+shot\b[^.!?\n]{0,90}\bon the right side of\b",
+    ("elevation", "low"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captur(?:ed|e|es|ing))\b[^.!?\n]{0,160}\bfrom\s+a\s+low angle\b|\b(?:low[- ]angle (?:view|shot|camera|perspective))\b",
+    ("elevation", "high"): r"\b(?:view(?:ed|ing)?|seen|filmed|photographed|shot|captur(?:ed|e|es|ing))\b[^.!?\n]{0,160}\bfrom\s+a\s+high angle\b|\b(?:high[- ]angle (?:view|shot|camera|perspective))\b",
     ("shot_size", "full"): r"\b(?:show(?:s|ing)?|frame(?:s|d)?|captur(?:e|es|ed|ing))\b[^.!?\n]{0,70}\b(?:full body|entire body)\b[^.!?\n]{0,40}\bfeet\b|\bfull[- ]body (?:shot|framing|view)\b",
+    ("azimuth", "front"): r"\b(?:viewed|captured|shot) from the front\b",
+    ("azimuth", "back"): r"\b(?:viewed|captured|shot) from behind\b",
+    ("azimuth", "front_left"): r"\b(?:viewed|captured|shot) from the subject's front-left side\b",
+    ("azimuth", "front_right"): r"\b(?:viewed|captured|shot) from the subject's front-right side\b",
+    ("azimuth", "back_left"): r"\b(?:viewed|captured|shot) from the subject's rear-left side\b",
+    ("azimuth", "back_right"): r"\b(?:viewed|captured|shot) from the subject's rear-right side\b",
+    ("elevation", "level"): r"\b(?:camera|viewed|captured|shot)\b[^.!?\n]{0,120}\bat eye level\b",
+    ("elevation", "overhead"): r"\b(?:camera|viewed|captured|shot)\b[^.!?\n]{0,120}\bfrom directly above\b",
+    ("elevation", "under"): r"\b(?:camera|viewed|captured|shot)\b[^.!?\n]{0,120}\bfrom an extreme low angle\b",
 }
 
 
+# Only convert explicit camera-language clauses, not terrain elevation, signs,
+# or subject orientation. The selected host fields override the internal terms.
+_CAMERA_CONTEXT = re.compile(r"\b(?:camera|view(?:ed|ing|point)?|shot|captur(?:ed|e|es|ing)|filmed|photographed)\b", re.I)
+_INTERNAL_ANGLE = re.compile(r"\bfrom\s+(?:a\s+)?(low|high|level)\s+(?:camera\s+)?elevation\b", re.I)
+_INTERNAL_SIDE = re.compile(r"\b(?:at|from)\s+(?:a\s+)?(right|left|front|rear|back)\s+azimuth(?:\s+angle)?\b", re.I)
+_ELEVATION_PHRASES = {"low":"from a low angle", "high":"from a high angle",
+                      "level":"at eye level", "overhead":"from directly above",
+                      "under":"from an extreme low angle"}
+_AZIMUTH_PHRASES = {
+    "left":"from the subject's left side", "right":"from the subject's right side",
+    "front":"from the front", "back":"from behind",
+    "front_left":"from the subject's front-left side",
+    "front_right":"from the subject's front-right side",
+    "back_left":"from the subject's rear-left side",
+    "back_right":"from the subject's rear-right side",
+}
+
+
+def normalize_internal_prose(positive, spec=None):
+    spec = normalize(spec)
+    def convert(sentence):
+        if not _CAMERA_CONTEXT.search(sentence):
+            return sentence
+        result = _INTERNAL_ANGLE.sub(
+            lambda m: _ELEVATION_PHRASES[spec.get("elevation", m.group(1).lower())], sentence)
+        def side(match):
+            old = match.group(1).lower()
+            key = spec.get("azimuth", "back" if old == "rear" else old)
+            phrase = _AZIMUTH_PHRASES[key]
+            if re.search(r"(?:angle|eye level|directly above)\s+$", result[:match.start()], re.I):
+                return ", viewed " + phrase
+            return phrase
+        if not _INTERNAL_SIDE.search(result):
+            return result
+        return re.sub(r"[ \t]+,", ",", _INTERNAL_SIDE.sub(side, result))
+    # Do not interpret quoted text or geographic elevations as camera commands.
+    parts = re.split(r'("[^"]*"|[.!?\n])', positive)
+    return "".join(convert(part) if not part.startswith('"') else part for part in parts)
+
+
 def _natural_camera(positive, spec):
+    positive = normalize_internal_prose(positive, spec)
     for field, code in spec.items():
         canonical = OPTIONS[field][code][2]
         pattern = re.compile(r"(?<!\S)" + re.escape(canonical) + r"(?=\s|$)", re.I)

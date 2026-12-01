@@ -74,6 +74,25 @@ class CameraTests(unittest.TestCase):
         raw = {"positive_prompt": 'A girl is lit from below. She raises her right hand.', "negative_prompt": ""}
         self.assertIn("Look up at the subject from a low angle.", camera.apply_pair(raw, {"elevation":"low"}, "natural")["positive_prompt"])
 
+    def test_internal_camera_terms_from_model_are_compiled_once(self):
+        spec = {"azimuth":"right","elevation":"low","shot_size":"full"}
+        tags = {"positive_prompt":"1girl, right azimuth, low elevation, view from subject's right side, from below, full body, lighting from below",
+                "negative_prompt":"extra limbs"}
+        got = camera.apply_pair(tags,spec,"tags")
+        self.assertEqual(got["positive_prompt"],
+                         "1girl, view from subject's right side, from below, full body, lighting from below")
+        natural = {"positive_prompt":"A person stands before a mirror. The scene is captured from a low elevation at a right azimuth angle. View the subject from their right side. Look up at the subject from a low angle. Frame the entire body, including feet.",
+                   "negative_prompt":"mismatched reflection"}
+        got = camera.apply_pair(natural,spec,"natural")
+        self.assertIn("from a low angle, viewed from the subject's right side.",got["positive_prompt"])
+        self.assertEqual(got["positive_prompt"].count("low angle"),1)
+        self.assertNotIn("View the subject from their right side.",got["positive_prompt"])
+        self.assertNotIn("azimuth",got["positive_prompt"])
+        self.assertEqual(camera.apply_pair(got,spec,"natural"),got)
+        self.assertEqual(got["negative_prompt"],natural["negative_prompt"])
+        self.assertEqual(camera.normalize_internal_prose('A mountain at low elevation. A sign reads "right azimuth".',spec),
+                         'A mountain at low elevation. A sign reads "right azimuth".')
+
     def test_projection_changes_by_camera_and_all_presets_are_clipped(self):
         base = camera_preview.segments({}, 320, 420)
         self.assertTrue(base)

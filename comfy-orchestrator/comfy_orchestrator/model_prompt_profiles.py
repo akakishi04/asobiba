@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from . import camera_spec, image_prompts, image_prompt_quality, scene_constraints, structured_format, visual_intent
+from . import camera_spec, image_prompts, image_prompt_quality, scene_constraints, structured_format, visual_intent, prompt_lexicon
 from .llm_usage import prompt_profile_scope
 from .model_profiles import WAI_ID, ANIMA_ID, NETA_ID, QWEN_ID, QWEN_FAST_ID, QWEN21_ID
 from .parameters import OrchestratorError
@@ -123,7 +123,8 @@ def compile_policy(profile):
     if profile not in PROFILE_POLICIES:
         raise OrchestratorError("モデル別プロンプトプロファイルが不正です")
     return (COMMON_POLICY + "\n" + PROFILE_POLICIES[profile]
-            + image_prompts.CLOTHING_FIDELITY_POLICY + scene_constraints.COMPILATION_POLICY)
+            + image_prompts.CLOTHING_FIDELITY_POLICY + scene_constraints.COMPILATION_POLICY
+            + prompt_lexicon.POLICY)
 
 
 # Deliberately conservative: reject unmistakable paragraphs, not legitimate
@@ -139,7 +140,9 @@ _PROSE_SUBJECT = re.compile(
 )
 
 
-def validate_profile_pairs(profile, pairs):
+def validate_profile_pairs(profile, pairs, *, camera=None, scene=None):
+    pairs = prompt_lexicon.normalize_pairs(pairs, profile=profile, camera=camera)
+    prompt_lexicon.validate_pairs(pairs, scene=scene)
     if profile != "sdxl_tags_v2":
         return pairs
     for field in image_prompts.FIELDS:
@@ -167,11 +170,17 @@ def compile_pairs(client, instance, intent, target, workflows, *, review=False,
         key: image_prompts.pair_schema() for key in image_prompts.FORMATS},
         "required": list(image_prompts.FORMATS), "additionalProperties": False}
 
+    context = intent["context"]
+
+    def validate_for_profile(pairs):
+        return validate_profile_pairs(profile, pairs, camera=context.get("host_camera"),
+                                      scene=intent.get("scene"))
+
     def validate(reply):
         if not isinstance(reply, dict) or set(reply) != set(image_prompts.FORMATS):
             raise OrchestratorError("モデル別最適化: タグ・自然文の両形式が必要です")
         pairs = {key: image_prompts.pair(reply[key]) for key in image_prompts.FORMATS}
-        validate_profile_pairs(profile, pairs)
+        pairs = validate_for_profile(pairs)
         image_prompts.bind_bundle(workflow, pairs[fmt], pairs[image_prompts.other_format(fmt)])
         return pairs
 
@@ -191,10 +200,13 @@ def compile_pairs(client, instance, intent, target, workflows, *, review=False,
                 character_traits=context["approved_character_traits"],
                 observation=context["observed_composition"], reference_role=context["reference_role"],
                 scene_plan=intent["scene"], visual_intent=intent, model_policy=policy,
-                pair_validator=lambda pairs: validate_profile_pairs(profile, pairs),
+                pair_validator=validate_for_profile,
                 progress=progress, cancel_event=cancel_event)
             pairs = validate({fmt: image_prompts.active_pair(checked["parameters"]),
                               image_prompts.other_format(fmt): checked[image_prompts.ALT]})
+    if progress:
+        for warning in prompt_lexicon.semantic_warnings(pairs, camera=context.get("host_camera")):
+            progress("モデル別最適化: 意味照合の注意 — " + warning)
     return {"profile": profile, "prompts": pairs}
 
 

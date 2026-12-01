@@ -110,6 +110,35 @@ class ModelPromptProfilesTests(unittest.TestCase):
             profiles.validate_profile_pairs("sdxl_tags_v2", wrong)
         self.assertIs(profiles.validate_profile_pairs("qwen21_natural_v1", wrong), wrong)
 
+    def test_model_compiler_retries_affirmative_negative_and_normalizes_before_return(self):
+        from types import SimpleNamespace
+        scene = {k: copy.deepcopy(v) for k, v in GRAPH.items()
+                 if k not in visual_intent.FACETS}
+        intent = {"context":{"host_camera": CAMERA, "user_request": REQUEST,
+                              "approved_character_traits":"white hair",
+                              "observed_composition":None,"reference_role":"none"},
+                  "scene":scene}
+        target = next(t for t in self.targets if t["workflow_id"] == WAI_ID)
+        tags = {"positive_prompt":"1girl, long twin tails, white hair, mirror, right azimuth, low elevation, full body",
+                "negative_prompt":"extra limbs"}
+        natural = {"positive_prompt":"A person with white hair and long twin tails stands at a mirror. The scene is captured from a low elevation at a right azimuth angle.",
+                   "negative_prompt":"mismatched reflection"}
+        good = {"tags":tags, "natural":natural}
+        bad = {"tags":tags, "natural":dict(natural, negative_prompt="Ensure the reflection matches the person's pose without being fused.")}
+        def response(value):
+            return {"choices":[{"message":{"content":json.dumps(value)}}]}
+        client = SimpleNamespace(settings={"structured_output_format":"json","image_reasoning":"off"},
+                                 _reasoning_options=())
+        logs=[]
+        with patch.object(lmstudio, "_request", side_effect=[response(bad),response(good)]) as send:
+            result=profiles.compile_pairs(client,"instance",intent,target,self.workflows,progress=logs.append)
+        self.assertEqual(send.call_count,2)
+        self.assertIn("Negative:",send.call_args_list[1].args[2]["messages"][0]["content"])
+        self.assertIn("twintails",result["prompts"]["tags"]["positive_prompt"])
+        self.assertNotIn("azimuth",result["prompts"]["tags"]["positive_prompt"])
+        self.assertNotIn("elevation",result["prompts"]["natural"]["positive_prompt"])
+        self.assertEqual(result["prompts"]["natural"]["negative_prompt"],"mismatched reflection")
+
     def test_profiles_are_distinct_and_preserve_host_authority(self):
         names = [profiles.profile_for(t["workflow_id"],t["overrides"].get("checkpoint_model"))
                  for t in self.targets]

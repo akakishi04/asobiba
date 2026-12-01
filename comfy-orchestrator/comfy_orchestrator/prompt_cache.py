@@ -25,7 +25,7 @@ def make_cache_key(request, settings, workflows, hints, sources, character_trait
     version = {name: content_sha256(policy / name) for name in (
         "core.py", "lmstudio.py", "prompt_profiles.py", "parameters.py", "prompt_cache.py",
         "h3_prompt.py", "prompt_inference.py", "workflow_registry.py", "ollama_client.py",
-        "image_prompts.py", "camera_spec.py", "structured_format.py", "structured_output.py", "image_prompt_quality.py", "scene_constraints.py", "reasoning_policy.py", "visual_intent.py", "model_prompt_profiles.py", "character_defaults.py",
+        "image_prompts.py", "camera_spec.py", "structured_format.py", "structured_output.py", "image_prompt_quality.py", "scene_constraints.py", "reasoning_policy.py", "visual_intent.py", "model_prompt_profiles.py", "character_defaults.py", "prompt_lexicon.py",
     )}
     identity = {
         "version": version, "request": request, "settings": settings,

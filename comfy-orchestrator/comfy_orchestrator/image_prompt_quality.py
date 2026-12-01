@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from . import camera_spec, image_prompts, structured_format, scene_constraints
+from . import camera_spec, image_prompts, structured_format, scene_constraints, prompt_lexicon
 from .parameters import OrchestratorError
 from .prompt_inference import check_cancel, request_validated
 from .workflow_registry import validate_plan
@@ -119,12 +119,14 @@ def review(client, instance, plan, workflows, *, request, character_traits,
     check_cancel(cancel_event)
     workflow, fmt, pairs = candidate(plan, workflows)
     warnings = tag_warnings(pairs["tags"]) if "tags" in pairs else []
+    host_camera = camera_spec.normalize(client.settings.get("_camera_spec"))
+    warnings.extend(prompt_lexicon.semantic_warnings(pairs, camera=host_camera))
     payload = {
         "user_request": request,
         "approved_character_traits": character_traits,
         "reference_role": reference_role,
         "observed_composition": observation,
-        "host_camera": camera_spec.normalize(client.settings.get("_camera_spec")),
+        "host_camera": host_camera,
         "active_format": fmt,
         "candidate_prompts": pairs,
         "format_warnings": warnings,
@@ -142,6 +144,9 @@ def review(client, instance, plan, workflows, *, request, character_traits,
         checked = {key: image_prompts.pair(reply[key]) for key in image_prompts.FORMATS}
         if pair_validator is not None:
             checked = pair_validator(checked)
+        else:
+            checked = prompt_lexicon.normalize_pairs(checked, camera=host_camera)
+            prompt_lexicon.validate_pairs(checked, scene=scene_plan)
         # Check executable mixed conditioning as well; preserve all model settings.
         image_prompts.bind_bundle(workflow, checked[fmt], checked[image_prompts.other_format(fmt)])
         return checked
@@ -150,7 +155,7 @@ def review(client, instance, plan, workflows, *, request, character_traits,
         progress("モデル別最適化: 元指示・モデル別表現を照合" if model_policy else
                  "画像プロンプト: 精度重視 3/3 — 元指示・空間関係・両形式を照合")
     reviewed = request_validated(
-        client, instance, REVIEW_POLICY + scene_constraints.COMPILATION_POLICY
+        client, instance, REVIEW_POLICY + scene_constraints.COMPILATION_POLICY + prompt_lexicon.POLICY
         + ("\nMODEL-SPECIFIC COMPILATION RULES:\n" + model_policy if model_policy else ""),
         structured_format.serialize(payload, client.settings),
         schema, "image_prompt_fidelity_review", validate, progress, cancel_event, direct_answer=True,
@@ -162,7 +167,7 @@ def review(client, instance, plan, workflows, *, request, character_traits,
                    if reviewed[key] != pairs.get(key)]
         progress("画像プロンプト照合: " + ("修正あり (" + " / ".join(changed) + ")" if changed else "変更なし")
                  + " / 意味・生成品質は未保証")
-        for warning in tag_warnings(reviewed["tags"]):
+        for warning in tag_warnings(reviewed["tags"]) + prompt_lexicon.semantic_warnings(reviewed, camera=host_camera):
             progress("画像プロンプト照合: 注意 — " + warning)
     # Keep the original plan, selected workflow and any host-approved settings.
     return {**plan, "parameters": {**plan["parameters"], **reviewed[fmt]},
