@@ -138,7 +138,7 @@ def policy(schema):
     )
 
 
-def decode(raw, prepared):
+def decode(raw, prepared, *, schema_view=None):
     """Strict syntax + full JSON Schema before the original domain validator."""
     if not isinstance(raw, str) or not raw.strip() or len(raw) > MAX_DOCUMENT_CHARS:
         raise DecodeError("TOON応答が空、文字列でない、またはデコード安全上限を超えています")
@@ -156,18 +156,24 @@ def decode(raw, prepared):
         line = getattr(exc, "line", None)
         suffix = f"（{line}行目）" if type(line) is int else ""
         raise DecodeError("TOONデコード失敗" + suffix + ": " + str(exc)[:160]) from exc
-    return validate_value(value, schema_validator, "TOON")
+    return validate_value(value, schema_validator, "TOON", schema_view=schema_view)
 
 
-def validate_value(value, schema_validator, mode):
-    """The same schema contract also applies to an explicit JSON recovery."""
+def validate_value(value, schema_validator, mode, *, schema_view=None):
+    """Validate the schema, optionally on a canonical display-metadata view.
+
+    An opt-in caller may repair display-only metadata before schema validation.
+    Return the original parsed data so its domain validator can report repairs.
+    All other callers retain the unchanged strict schema contract.
+    """
     if not isinstance(value, dict):
         raise SchemaError(f"{mode}のルートはオブジェクトである必要があります")
     try:
         json.dumps(value, ensure_ascii=False, allow_nan=False)
     except (ValueError, TypeError, RecursionError, OverflowError) as exc:
         raise SchemaError(f"{mode}出力がJSON互換値ではありません") from exc
-    error = next(schema_validator.iter_errors(value), None)
+    checked = schema_view(value) if schema_view is not None else value
+    error = next(schema_validator.iter_errors(checked), None)
     if error is not None:
         path = ".".join(str(part) for part in error.absolute_path) or "root"
         raise SchemaError(f"{mode}出力のスキーマ不一致: {path} / {error.validator}: "

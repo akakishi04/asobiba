@@ -169,6 +169,61 @@ class EditScopeTests(unittest.TestCase):
         with self.assertRaises(OrchestratorError):
             es.validate_scope(scope,GRAPH)
 
+    def test_uncertainty_recovery_does_not_modify_executable_scope(self):
+        for raw, expected, unavailable in (
+            ([], [], False),
+            (["有効"], ["有効"], False),
+            (" 単一の文 ", ["単一の文"], False),
+            ({"description": "単一オブジェクト"}, ["単一オブジェクト"], False),
+            ([{"description": "位置は不明"}, None, 42, True, "", "既存の文"],
+             ["位置は不明", "既存の文"], False),
+            ([{"description": "a", "reason": "b"}], [], True),
+            ([{"unrelated": "推測しない"}], [], True),
+            ([{"text": ["入れ子"]}, "長" * 241], [], True),
+            (None, [], True),
+            (False, [], True),
+            (["有効"] * 9, ["有効"] * 8, False),
+        ):
+            with self.subTest(raw=raw):
+                reply = dict(copy.deepcopy(SCOPE), uncertainties=raw)
+                original = copy.deepcopy(reply)
+                canonical, warnings, missing = es.normalize_scope_diagnostics(reply)
+                self.assertEqual(canonical["uncertainties"], expected)
+                self.assertEqual("uncertainties" in missing, unavailable)
+                self.assertEqual(reply, original)
+                if raw not in ([], ["有効"]):
+                    self.assertTrue(warnings)
+                self.assertEqual(es.compile_positive(es.validate_scope(canonical, GRAPH), GRAPH),
+                                 es.compile_positive(SCOPE, GRAPH))
+        reply = copy.deepcopy(SCOPE)
+        del reply["uncertainties"]
+        canonical, warnings, missing = es.normalize_scope_diagnostics(reply)
+        self.assertEqual(canonical["uncertainties"], [])
+        self.assertTrue(warnings)
+        self.assertEqual(missing, ["uncertainties"])
+        # A display-field repair cannot bypass strict checks elsewhere.
+        reply["direct_changes"][0]["instruction"] = 42
+        with self.assertRaises(OrchestratorError):
+            es.validate_scope(es.scope_schema_view(reply), GRAPH)
+
+    def test_uncertainty_schema_view_for_toon_and_json_recovery(self):
+        from comfy_orchestrator import structured_output as so, structured_format as sf
+        schema = so.prepare(es.scope_schema())
+        raw = dict(copy.deepcopy(SCOPE), uncertainties=[{"description": "奥行きは不明"}])
+        encoded = sf._toon().dumps(raw)
+        with self.assertRaises(so.SchemaError):
+            so.decode(encoded, schema)
+        self.assertEqual(so.decode(encoded, schema, schema_view=es.scope_schema_view), raw)
+        self.assertEqual(so.validate_value(raw, schema[1], "JSON", schema_view=es.scope_schema_view), raw)
+        # Syntax errors remain errors; other fields are not recovered.
+        with self.assertRaises(so.DecodeError):
+            so.decode("uncertainties[2]:", schema, schema_view=es.scope_schema_view)
+        raw["direct_changes"][0]["instruction"] = False
+        with self.assertRaises(so.SchemaError):
+            so.decode(sf._toon().dumps(raw), schema, schema_view=es.scope_schema_view)
+        with self.assertRaises(so.SchemaError):
+            so.validate_value(raw, schema[1], "JSON", schema_view=es.scope_schema_view)
+
     def test_invalid_graph_and_scope_are_rejected_without_creating_targets(self):
         for alter in (
             lambda g:g["entities"].append(dict(g["entities"][0])),

@@ -117,14 +117,14 @@ def check_cancel(cancel_event):
         raise JobCancellationRequested("H3プロンプト計画を中止しました")
 
 
-def _read_output_reply(result, label, mode, prepared):
+def _read_output_reply(result, label, mode, prepared, *, schema_view=None):
     if mode == "json":
         return read_json_reply(result, label)
     choices = result.get("choices")
     choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
     message = choice.get("message")
     raw = message.get("content") if isinstance(message, dict) else None
-    return structured_output.decode(raw, prepared)
+    return structured_output.decode(raw, prepared, schema_view=schema_view)
 
 
 def request_compatible(settings, payload, label, *, send, progress=None,
@@ -166,7 +166,7 @@ def request_compatible(settings, payload, label, *, send, progress=None,
 
 def request_validated(client, instance_id, system, user_content, response_schema, name, validator, progress=None,
            cancel_event=None, *, translation_chars=None, direct_answer=False,
-           sender=None, temperature=None, label=None, reasoning_stage=None):
+           sender=None, temperature=None, label=None, reasoning_stage=None, schema_view=None):
     from .lmstudio import _request
     from .llm_usage import inference_attempt, inference_purpose, mark_validation
     send = _request if sender is None else sender
@@ -272,9 +272,10 @@ def request_validated(client, instance_id, system, user_content, response_schema
                 raise
             kind = "decode"
             try:
-                parsed = _read_output_reply(reply, label, output_mode, prepared)
+                parsed = _read_output_reply(reply, label, output_mode, prepared, schema_view=schema_view)
                 if recovering:
-                    parsed = structured_output.validate_value(parsed, prepared[1], "JSON")
+                    parsed = structured_output.validate_value(parsed, prepared[1], "JSON",
+                                                              schema_view=schema_view)
                 kind = "domain"
                 value = validator(parsed)
             except OrchestratorError as exc:

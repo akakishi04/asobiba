@@ -221,9 +221,11 @@ def report_text(report):
                 lines.append(f"    関係: {relation} / 基準: {edit_scope.FRAME_JA[row['frame']]}")
                 lines.append(f"    編集前: {before} → 編集後: {after}")
                 lines.append("    理由: " + row["reason"])
-        if scope["uncertainties"]:
+        if scope["uncertainties"] or "uncertainties" in report.get("report_unavailable", ()):
             lines.append("編集範囲の不明点")
             lines.extend("  ・" + item for item in scope["uncertainties"])
+            if not scope["uncertainties"]:
+                lines.append("  取得不可")
     if report["observation"]:
         observation = report["observation"]
         lines.extend(("", "画像認識結果（LLMによる観察・誤認識の可能性あり）"))

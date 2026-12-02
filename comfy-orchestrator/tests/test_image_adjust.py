@@ -804,6 +804,28 @@ class ImageAdjustmentTests(unittest.TestCase):
         with self.assertRaises(core.OrchestratorError):
             draft.switch_model(options[0])
 
+    def test_native_edit_recovers_malformed_uncertainties_and_records_warning(self):
+        draft = self.draft()
+        draft.switch_adjustment_route("native")
+        valid = {"direct_changes": [{"id": "d1", "operation": "modify", "target_id": "",
+                  "anchor_id": "", "new_entity": "", "impact": "local",
+                  "description": "木を青く", "instruction": "Make the tree blue."}],
+                 "linked_changes": [], "relation_changes": [], "preserve": [],
+                 "uncertainties": [{"description": "色合いは不明"}, None], "negative_prompt": ""}
+        def reply(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+            self.assertIs(kwargs["schema_view"], edit_scope.scope_schema_view)
+            return validate(valid)
+        with patch.object(draft, "_session", side_effect=lambda action: action(None, None)), \
+                patch.object(native_image_edit, "request_validated", side_effect=reply):
+            draft.apply_adjustment("木を青く")
+        self.assertIn("Make the tree blue.", draft.parameters["positive_prompt"])
+        self.assertNotIn("色合いは不明", draft.parameters["positive_prompt"])
+        self.assertEqual(draft.report["edit_scope"]["uncertainties"], ["色合いは不明"])
+        self.assertTrue(draft.report["report_warnings"])
+        self.assertEqual(draft.report["report_unavailable"], [])
+        row, = self.diagnostics(draft)
+        self.assertEqual(row["report"]["report_warnings"], draft.report["report_warnings"])
+
     def test_native_edit_rejects_wrong_source_and_positive_negative_instructions(self):
         draft = self.draft()
         draft.switch_adjustment_route("native")

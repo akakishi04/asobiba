@@ -37,7 +37,8 @@ def plan(draft, instruction, *, visual=False, on_observation=None):
                "visual_observation": None}
 
     def validate(reply):
-        scope = edit_scope.validate_scope(reply, observation)
+        canonical, warnings, unavailable = edit_scope.normalize_scope_diagnostics(reply)
+        scope = edit_scope.validate_scope(canonical, observation)
         pair = image_prompts.pair({"positive_prompt": edit_scope.compile_positive(scope, observation),
                                    "negative_prompt": scope["negative_prompt"]})
         if pending(pair):
@@ -51,6 +52,10 @@ def plan(draft, instruction, *, visual=False, on_observation=None):
         # Derive the report from the same executable scope, rather than
         # accepting a separate possibly inconsistent prompt/plan pair.
         report = edit_scope.report_fields(scope)
+        report["report_warnings"].extend(warnings)
+        report["report_unavailable"].extend(unavailable)
+        for warning in warnings:
+            draft.controller.note("画像調整: " + warning)
         report.update(instruction=instruction, mode=QWEN21_EDIT_ID,
                       source_name=draft.base_name, observation=observation, denoise=None,
                       prompt_changed=any(pair[key] != draft.parameters.get(key) for key in image_prompts.FIELDS),
@@ -72,7 +77,8 @@ def plan(draft, instruction, *, visual=False, on_observation=None):
             client, instance, POLICY,
             structured_format.serialize(payload, draft.controller.config.get("llm", {})),
             schema, "image_adjust_native_edit", validate,
-            draft.controller.note, draft.controller.cancel_event, direct_answer=True, temperature=0)
+            draft.controller.note, draft.controller.cancel_event, direct_answer=True, temperature=0,
+            schema_view=edit_scope.scope_schema_view)
 
     result = draft._session(run, visual=True) if visual else draft._session(run)
     check_cancel(draft.controller.cancel_event)

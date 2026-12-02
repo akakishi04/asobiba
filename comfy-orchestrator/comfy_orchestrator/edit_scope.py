@@ -136,8 +136,13 @@ SCOPE_POLICY = (
     "Similarly separate fixed objects, lighting and style from shadows, visibility "
     "and geometry that must change. Do not preserve a changed aspect or freeze "
     "all pixels in an affected region. Honor explicit preservation requests, even "
-    "deliberately nonphysical ones. uncertainties records ambiguity in Japanese, "
-    "not new instructions. All description/reason fields must be Japanese. "
+    "deliberately nonphysical ones. uncertainties is an array of short Japanese strings "
+    "for genuine unresolved ambiguity only, never objects, null, or new instructions. "
+    "Use an empty array when there is no genuine uncertainty. Never downgrade an explicit "
+    "user requirement to an uncertainty or optional choice; put it in the executable "
+    "English commands and applicable relation constraints. If only the method is uncertain, "
+    "keep the requested outcome mandatory and report the method separately. "
+    "All description/reason fields must be Japanese. "
     "The host will compile direct/linked commands, post-edit relation constraints, "
     "grounded locators, and typed preservation into the executable Positive; "
     "there is no separate free-form Positive to disagree with the plan. "
@@ -348,6 +353,68 @@ def _spatial_change(row, entities, surfaces):
         # describe containment in the reflecting surface, not physical depth.
         return False
     return row["operation"] in ("add", "remove") or row["impact"] == "spatial"
+
+
+def normalize_scope_diagnostics(value):
+    """Repair only display-only uncertainties; never infer or rewrite an edit.
+
+    Return a canonical copy, warnings and unavailable field names. The caller
+    still validates the entire executable scope. Never stringify arbitrary
+    objects, numbers or booleans into apparent observations.
+    """
+    if not isinstance(value, dict):
+        return value, [], []
+    label = "編集範囲の不明点"
+    warnings = []
+    unavailable = []
+    missing = "uncertainties" not in value
+    raw = value.get("uncertainties")
+    result = dict(value)
+    if isinstance(raw, (str, dict)):
+        warnings.append(f"{label}: 単一の項目を配列として扱いました")
+        raw = [raw]
+    if not isinstance(raw, list):
+        result["uncertainties"] = []
+        unavailable.append("uncertainties")
+        detail = "項目なし" if missing else type(raw).__name__
+        warnings.append(f"{label}: 取得不可（{detail}）")
+        return result, warnings, unavailable
+    # Keep the original wire schema limits, and explicitly report omissions.
+    spec = scope_schema()["properties"]["uncertainties"]
+    limit = spec["maxItems"]
+    maximum = spec["items"]["maxLength"]
+    items = []
+    recovered = invalid = 0
+    for item in raw[:limit]:
+        from_object = isinstance(item, dict)
+        if from_object:
+            # Only accept a single unambiguous textual description, not a
+            # guessed concatenation of multiple fields or nested values.
+            keys = {"description", "text", "reason", "message", "uncertainty"}
+            texts = {v.strip() for k, v in item.items()
+                     if k in keys and isinstance(v, str) and v.strip()}
+            item = next(iter(texts)) if len(texts) == 1 else None
+        if not isinstance(item, str) or not item.strip() or len(item.strip()) > maximum:
+            invalid += 1
+            continue
+        if from_object:
+            recovered += 1
+        items.append(item.strip())
+    if recovered:
+        warnings.append(f"{label}: オブジェクトから文字列を{recovered}件復元しました")
+    if invalid:
+        warnings.append(f"{label}: 空欄・型違い・長さ超過の項目を{invalid}件除外しました")
+    if len(raw) > limit:
+        warnings.append(f"{label}: {len(raw)}項目中、先頭{limit}項目のみ確認しました")
+    if raw and not items:
+        unavailable.append("uncertainties")
+    result["uncertainties"] = items
+    return result, warnings, unavailable
+
+
+def scope_schema_view(value):
+    """Canonical schema view for strict TOON/JSON recovery; retain raw diagnostics."""
+    return normalize_scope_diagnostics(value)[0]
 
 
 def validate_scope(value, observation):
