@@ -10,16 +10,16 @@ from .generation_form import WORKFLOW_NAMES
 from .ime_font import install_native_ime_font
 from .parameters import OrchestratorError
 from .single_prompt import LABELS
-from . import image_prompts, camera_spec, image_loras
+from . import image_prompts, camera_spec, image_loras, native_image_edit
 from .camera_ui import choose_camera
 from .prompt_viewer import show_image_prompt_formats
 from .prompt_inference import IMAGE_REASONING_LABELS
 from .image_adjust import adjustment_model_choices, model_selection_filename
 from .adjustment_planner import STRENGTH_PRESETS, report_text
-from .model_profiles import WAI_ID
+from .model_profiles import WAI_ID, QWEN21_ID
 from .workflow_registry import DEFAULT_SDXL_CHECKPOINT, sdxl_checkpoint_kind
 
-ROUTE_LABELS = {"t2i": "T2I", "i2i": "I2I", "original": "元の方式"}
+ROUTE_LABELS = {"t2i": "T2I", "i2i": "I2I", "native": "Qwen編集", "original": "元の方式"}
 ROUTE_KEYS = {value: key for key, value in ROUTE_LABELS.items()}
 
 FIELD_LABELS = {"width": "幅", "height": "高さ", "steps": "Steps", "cfg": "CFG",
@@ -56,7 +56,7 @@ class ImageAdjustWindow(tk.Toplevel):
         self.result_index = tk.StringVar(master=self)
         self.result_settings = tk.StringVar(master=self, value="")
         self.route_var = tk.StringVar(master=self)
-        self.vision = tk.BooleanVar(master=self, value=True)
+        self.vision = tk.BooleanVar(master=self, value=draft.adjustment_route != "native")
         self.strength = tk.DoubleVar(master=self, value=0.53)
         self.strength_label = tk.StringVar(master=self)
         self._syncing_strength = False
@@ -125,10 +125,10 @@ class ImageAdjustWindow(tk.Toplevel):
         route_row.pack(fill="x", pady=(0, 4))
         ttk.Label(route_row, text="調整方式").pack(side="left")
         self.route_box = ttk.Combobox(route_row, textvariable=self.route_var,
-                                     state="readonly", width=9)
+                                     state="readonly", width=12)
         self.route_box.pack(side="left", padx=(4, 8))
         self.route_box.bind("<<ComboboxSelected>>", self._switch_route)
-        self.vision_box = ttk.Checkbutton(route_row, text="基準画像を認識", variable=self.vision)
+        self.vision_box = ttk.Checkbutton(route_row, text="LLMで画像認識", variable=self.vision)
         self.vision_box.pack(side="left")
         self.strength_row = ttk.Frame(controls)
         self.strength_row.pack(fill="x", pady=(0, 4))
@@ -216,7 +216,7 @@ class ImageAdjustWindow(tk.Toplevel):
         self.revert_button.pack(anchor="e")
         ttk.Label(sources, textvariable=self.input_label, justify="left", wraplength=360).pack(fill="x", pady=(0, 8))
         # Source changes are now explicit in the always-visible route selector.
-        ttk.Label(sources, text="I2Iの修正指示では基準画像を実際の参照画像にします。",
+        ttk.Label(sources, text="I2I・Qwen編集の修正指示では基準画像を実際の参照画像にします。",
                   wraplength=340).pack(anchor="w", pady=8)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._build_settings()
@@ -247,10 +247,7 @@ class ImageAdjustWindow(tk.Toplevel):
 
     def _sync_route_strength(self):
         route = self.draft.adjustment_route
-        routes = [ROUTE_LABELS[key] for key in ("t2i", "i2i")
-                  if (WAI_ID if key == "t2i" else "wai_i2i_basic") in self.draft.controller.config["workflows"]]
-        if route == "original" or ROUTE_LABELS[route] not in routes:
-            routes.insert(0, ROUTE_LABELS[route])
+        routes = [ROUTE_LABELS[key] for key in self.draft.available_routes()]
         self.route_box.configure(values=routes)
         self.route_var.set(ROUTE_LABELS[route])
         if "denoise" in self.numeric:
@@ -283,11 +280,29 @@ class ImageAdjustWindow(tk.Toplevel):
         route = ROUTE_KEYS.get(self.route_var.get())
         current = self.draft.adjustment_route
         try:
-            if route == current or route not in ("t2i", "i2i"):
+            if route == current or route not in self.draft.available_routes():
                 return
             self._read()
             checkpoint = model_selection_filename(self.draft.workflow_id, self.draft.parameters)
-            if sdxl_checkpoint_kind(checkpoint) != "illustrious":
+            if route == "native":
+                if self.draft.workflow_id != QWEN21_ID:
+                    options = [c for c in self.models if c.workflow_id == QWEN21_ID]
+                    if not options:
+                        raise OrchestratorError("Qwen-Image 2.1のモデルを導入・登録してください")
+                    choice = next((c for c in options if c.filename is None), options[0])
+                    if not messagebox.askyesno("Qwen編集",
+                            f"{choice.label}で基準画像を直接編集しますか？\n元の生成条件は履歴から復元できます。",
+                            parent=self):
+                        return
+                    checkpoint = choice.filename
+            elif current == "native":
+                if not messagebox.askyesno("編集前の条件を復元",
+                        "保存されている編集前の生成条件・基準画像へ戻しますか？\n"
+                        "Qwenの編集命令をT2Iプロンプトには流用しません。",
+                        parent=self):
+                    return
+                checkpoint = None
+            elif sdxl_checkpoint_kind(checkpoint) != "illustrious":
                 options = [c for c in self.models if c.workflow_id == WAI_ID
                            and sdxl_checkpoint_kind(c.filename) == "illustrious"]
                 if not options:
@@ -396,8 +411,12 @@ class ImageAdjustWindow(tk.Toplevel):
                  ("構図参考（プロンプト由来）", "composition_image"))
         lines = [f"{label}: {self.draft.assets[key].name if self.draft.assets.get(key) else 'なし'}"
                  for label, key in roles]
-        if self.draft.adjustment_route == "i2i":
+        if self.draft.adjustment_route in ("i2i", "native"):
             lines.append("修正指示の反映時は基準画像を入力にします。")
+        if self.draft.adjustment_route == "native":
+            lines.append("Qwen編集: 最新の修正指示をこの基準画像に適用します。")
+            if native_image_edit.pending(self.draft.parameters):
+                lines.append("新しい修正指示を入力し、反映して生成してください。")
         self.input_label.set("\n".join(lines))
         self.set_busy(self.busy, own_task=self.own_task)
 
@@ -435,7 +454,9 @@ class ImageAdjustWindow(tk.Toplevel):
         self._sync_camera_button()
         composed = image_prompts.is_host_composed(self.draft.parameters)
         for key, label in self.prompt_labels.items():
-            label.configure(text=LABELS[key] + ("（タグ編集）" if composed else ""))
+            label.configure(text=("画像編集命令（英語）" if self.draft.adjustment_route == "native"
+                                  and key == "positive_prompt" else LABELS[key])
+                                 + ("（タグ編集）" if composed else ""))
 
     def _sync_camera_button(self):
         supported = self.draft.workflow_id in camera_spec.IDS
@@ -460,6 +481,11 @@ class ImageAdjustWindow(tk.Toplevel):
                        self.formats_button, self.run_edit_button, self.vision_box,
                        self.strength_scale, *self.strength_buttons):
             widget.configure(state=state)
+        if self.draft.adjustment_route == "native":
+            self.formats_button.configure(state="disabled")
+            self.generate_button.configure(text="現在の編集命令で生成")
+        else:
+            self.generate_button.configure(text="現在の設定で生成")
         self.language_box.configure(state="disabled" if busy else "readonly")
         if self.reasoning_box is not None:
             self.reasoning_box.configure(state="disabled" if busy else "readonly")
@@ -540,6 +566,8 @@ class ImageAdjustWindow(tk.Toplevel):
                     self._display_language = "英語"
                     self.reload(rebuild=True)
             elif operation == "generate":
+                if self.draft.adjustment_route == "native" and native_image_edit.pending(self.draft.parameters):
+                    raise OrchestratorError("新しい修正指示を入力し、反映して生成してください")
                 if self.instruction.get("1.0", "end-1c").strip():
                     if not messagebox.askyesno("未反映の修正指示",
                             "修正指示を反映せず、現在のプロンプトで生成しますか？", parent=self):
@@ -648,9 +676,14 @@ class ImageAdjustWindow(tk.Toplevel):
             self._display_language = "英語"
         if operation in ("camera", "model", "route"):
             self._display_language = "英語"
+        if operation == "route" and self.draft.adjustment_route == "native":
+            # Qwen itself always receives the source. Extra VLM observation is optional.
+            self.vision.set(False)
         if operation == "translate" and all(v is not None for v in self.draft.japanese(self.cache).values()):
             self._display_language = "日本語"
         self.reload(rebuild=operation in ("model", "route"))
+        if operation == "route":
+            self._show_images()
         if operation == "edit":
             self.tabs.select(self.review_tab)
 

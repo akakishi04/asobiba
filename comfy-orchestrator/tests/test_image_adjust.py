@@ -9,11 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import threading
 
-from comfy_orchestrator import core, image_prompts, camera_spec, adjustment_planner, lmstudio
+from comfy_orchestrator import core, image_prompts, camera_spec, adjustment_planner, lmstudio, native_image_edit
 from comfy_orchestrator.adjustment_history import AdjustmentState
 from comfy_orchestrator.history import HistoryStore
 from comfy_orchestrator.image_adjust import ImageAdjustDraft, can_adjust, I2I, adjustment_model_choices
-from comfy_orchestrator.model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, ImageModelChoice
+from comfy_orchestrator.model_profiles import ANIMA_ID, WAI_ID, QWEN_ID, QWEN_FAST_ID, QWEN21_ID, QWEN21_EDIT_ID, ImageModelChoice
 from comfy_orchestrator.model_registry import registration, image_key
 
 CONFIG = Path(__file__).resolve().parents[1] / "config.example.json"
@@ -644,6 +644,162 @@ class ImageAdjustmentTests(unittest.TestCase):
         self.assertTrue(first_source.is_file())
         draft.move_revision(draft.revisions.position - 1)
         self.assertEqual(AdjustmentState.capture(draft), edited)
+
+    def test_native_route_uses_frozen_output_and_restores_exact_t2i_state(self):
+        pair = {"positive_prompt": "A blue tree near a lake.", "negative_prompt": "blurry"}
+        variant = image_key("qwen21", "custom-qwen21.safetensors")
+        params = image_prompts.bind_bundle(QWEN21_ID, {**pair, "checkpoint_model": variant,
+            "seed": 19, "width": 1280, "height": 720, "steps": 31, "cfg": 1.5,
+            camera_spec.KEY: {"shot_size": "full"}}, {"positive_prompt": "blue tree, lake", "negative_prompt": ""})
+        draft = self.draft(self.entry(QWEN21_ID, params=params))
+        before = AdjustmentState.capture(draft)
+        self.assertIn("native", draft.available_routes())
+        with patch.object(draft, "_session") as session:
+            draft.switch_adjustment_route("native")
+            session.assert_not_called()
+        self.assertEqual(draft.workflow_id, QWEN21_EDIT_ID)
+        self.assertEqual(draft.adjustment_route, "native")
+        self.assertEqual(draft.available_routes(), ("native", "t2i"))
+        self.assertEqual(draft.assets["image"], draft.base_image)
+        self.assertEqual(draft.assets["image"].read_bytes(), b"first")
+        self.assertEqual(set(draft.numeric_fields), {"steps", "cfg", "seed"})
+        self.assertEqual(draft.parameters["checkpoint_model"], variant)
+        self.assertEqual((draft.parameters["steps"], draft.parameters["cfg"], draft.parameters["seed"]), (31, 1.5, 19))
+        self.assertNotIn(image_prompts.KEY, draft.parameters)
+        self.assertNotIn(camera_spec.KEY, draft.parameters)
+        self.assertTrue(native_image_edit.pending(draft.parameters))
+        with self.assertRaisesRegex(core.OrchestratorError, "修正指示"):
+            draft.generate_variant()
+        self.controller.generate_prepared.assert_not_called()
+        draft.switch_adjustment_route("t2i")
+        self.assertEqual(AdjustmentState.capture(draft), before)
+        draft.move_revision(draft.revisions.position - 1)
+        self.assertEqual(draft.workflow_id, QWEN21_EDIT_ID)
+        self.assertTrue(native_image_edit.pending(draft.parameters))
+
+    def test_native_edit_uses_only_latest_instruction_and_optional_observation(self):
+        draft = self.draft(self.entry(QWEN21_ID))
+        draft.switch_adjustment_route("native")
+        source = draft.base_image
+        request = "背景を夜に変えて"
+        positive = "Change the background of <image1> to nighttime. Preserve the subject and other details."
+        reply = {"positive_prompt": positive, "negative_prompt": "",
+                 "report": {"preserve": ["対象を維持"], "change": ["背景を夜に"], "remove": []}}
+        observation = {key: "観察" for key in adjustment_planner.OBSERVATION_FIELDS}
+        seen = []
+        def compile_edit(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+            self.assertEqual(name, "image_adjust_native_edit")
+            self.assertIn("direct English instruction", system)
+            self.assertIn("Do not return model names", system)
+            data = json.loads(payload)
+            self.assertEqual(set(data), {"latest_instruction", "source", "visual_observation"})
+            self.assertEqual(data["latest_instruction"], request)
+            self.assertEqual(data["source"], "<image1>")
+            self.assertEqual(set(schema["required"]), {"positive_prompt", "negative_prompt", "report"})
+            seen.append(data)
+            return validate(reply)
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)) as session, \
+                patch.object(native_image_edit, "request_validated", side_effect=compile_edit), \
+                patch.object(adjustment_planner, "observe_source", return_value=observation) as observe:
+            draft.apply_adjustment(request, visual=False)
+            observe.assert_not_called()
+            self.assertIsNone(seen[0]["visual_observation"])
+            draft.apply_adjustment(request, visual=True)
+            self.assertEqual(observe.call_args.args[2], source)
+            self.assertEqual(seen[1]["visual_observation"], observation)
+            self.assertEqual(session.call_count, 2)
+        self.assertEqual(draft.parameters["positive_prompt"], positive)
+        self.assertNotIn(image_prompts.KEY, draft.parameters)
+        self.assertEqual(draft.report["instruction"], request)
+        self.assertEqual(draft.report["observation"], observation)
+        self.assertEqual(draft.report["mode"], QWEN21_EDIT_ID)
+        self.assertEqual(draft.assets["image"], source)
+        self.controller.generate_prepared.side_effect = lambda req, workflow, params, **kw: (
+            {"status":"completed", "workflow_id":workflow, "parameters":params}, [self.other], "native-result")
+        completed = draft.generate_variant()
+        self.controller.generate_prepared.assert_called_once()
+        args = self.controller.generate_prepared.call_args
+        self.assertEqual(args.args[0], request)
+        self.assertEqual(args.args[1], QWEN21_EDIT_ID)
+        self.assertEqual(args.kwargs["image"], source)
+        self.assertEqual(draft.request, "tree")
+        draft.accept_completed(completed)
+        first_state = AdjustmentState.capture(draft)
+        draft.continue_from_result(0)
+        self.assertEqual(draft.base_image.read_bytes(), b"other")
+        self.assertEqual(draft.assets["image"], draft.base_image)
+        self.assertTrue(native_image_edit.pending(draft.parameters))
+        self.assertIsNone(draft.report)
+        with self.assertRaises(core.OrchestratorError):
+            draft.generate_variant()
+        draft.move_revision(draft.revisions.position - 1)
+        self.assertEqual(AdjustmentState.capture(draft), first_state)
+
+    def test_native_history_replay_keeps_old_input_until_new_edit_and_failure_is_atomic(self):
+        original = self.root / "old-source.png"
+        original.write_bytes(b"old source")
+        saved = self.entry(QWEN21_EDIT_ID, params={"positive_prompt": "Make <image1> blue."},
+                           reference_image=original)
+        self.assertTrue(can_adjust(saved, self.config["workflows"]))
+        draft = self.draft(saved)
+        before = AdjustmentState.capture(draft)
+        self.assertEqual(draft.available_routes(), ("native",))
+        self.assertEqual(draft.assets["image"].read_bytes(), b"old source")
+        self.assertEqual(draft.base_image.read_bytes(), b"first")
+        self.controller.generate_prepared.return_value = self.completed(draft)
+        draft.generate_variant()
+        self.assertEqual(self.controller.generate_prepared.call_args.kwargs["image"], before.assets["image"])
+        self.assertEqual(self.controller.generate_prepared.call_args.args[0], saved.request_text)
+        with patch.object(native_image_edit, "plan", side_effect=core.OrchestratorError("invalid edit")):
+            with self.assertRaisesRegex(core.OrchestratorError, "invalid edit"):
+                draft.apply_adjustment("別の修正")
+        self.assertEqual(AdjustmentState.capture(draft), before)
+        with self.assertRaises(core.OrchestratorError):
+            draft.switch_adjustment_route("t2i")
+        self.assertEqual(AdjustmentState.capture(draft), before)
+
+    def test_native_model_picker_only_uses_compatible_models(self):
+        draft = self.draft()
+        variant = image_key("qwen21", "custom.safetensors")
+        draft.switch_adjustment_route("native")
+        options = (ImageModelChoice("SDXL", WAI_ID, core.DEFAULT_SDXL_CHECKPOINT),
+                   ImageModelChoice("Qwen 2512", QWEN_ID),
+                   ImageModelChoice("Qwen 2.1", QWEN21_ID),
+                   ImageModelChoice("Custom", QWEN21_ID, variant))
+        choices, current = adjustment_model_choices(draft, options)
+        self.assertEqual([(c.workflow_id,c.filename) for c in choices],
+                         [(QWEN21_EDIT_ID,None),(QWEN21_EDIT_ID,variant)])
+        self.assertEqual(current.filename, None)
+        base = draft.assets["image"]
+        custom = registration("qwen21", "custom.safetensors", 20, 1.0)
+        draft.switch_model(choices[1], registrations=(custom,))
+        self.assertEqual(draft.parameters["checkpoint_model"], variant)
+        self.assertEqual(draft.parameters["steps"], 20)
+        self.assertEqual(draft.assets["image"], base)
+        draft.switch_model(choices[0])
+        self.assertNotIn("checkpoint_model", draft.parameters)
+        self.assertEqual(draft.parameters["steps"], 25)
+        self.assertTrue(native_image_edit.pending(draft.parameters))
+        with self.assertRaises(core.OrchestratorError):
+            draft.switch_model(options[0])
+
+    def test_native_edit_rejects_wrong_source_and_positive_negative_instructions(self):
+        draft = self.draft()
+        draft.switch_adjustment_route("native")
+        before = AdjustmentState.capture(draft)
+        for positive, negative in (
+                ("A blue tree.", ""),
+                ("Change <image1> to match <image2>.", ""),
+                ("Change <image1> to a blue tree.", "Ensure the original composition remains distinct."),
+                (native_image_edit.PENDING_PROMPT, "")):
+            reply = {"positive_prompt": positive, "negative_prompt": negative,
+                     "report": {"preserve": [], "change": [], "remove": []}}
+            with self.subTest(positive=positive, negative=negative), \
+                    patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)), \
+                    patch.object(native_image_edit, "request_validated", side_effect=lambda c,i,s,p,sc,n,v,*a,**kw: v(reply)):
+                with self.assertRaises(core.OrchestratorError):
+                    draft.apply_adjustment("木を青く")
+            self.assertEqual(AdjustmentState.capture(draft), before)
 
     def test_missing_saved_input_or_wrong_selected_output_refused(self):
         entry = self.entry()

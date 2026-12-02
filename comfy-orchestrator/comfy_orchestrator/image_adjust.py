@@ -11,8 +11,8 @@ from .input_snapshot import copy_frozen_asset
 from .adjustment_history import AdjustmentHistory, AdjustmentState
 from .adjustment_diagnostics import AdjustmentDiagnostics, image_identity
 from .jobs import JobCancellationRequested
-from . import image_prompts, camera_spec, image_loras
-from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL, QWEN21_ID,
+from . import image_prompts, camera_spec, image_loras, native_image_edit
+from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL, QWEN21_ID, QWEN21_EDIT_ID, QWEN21_IDS,
                              ImageModelChoice, defaults_for)
 from .model_registry import model_display
 from .output_collection import IMAGE_EXTENSIONS
@@ -24,7 +24,7 @@ from .workflow_registry import (
     sdxl_checkpoint_kind, split_checkpoint_option, supplied_inputs, validate_plan,
 )
 
-SUPPORTED = SDXL_WORKFLOW_IDS | QWEN_IDS | {ANIMA_ID, NETA_ID, QWEN21_ID}
+SUPPORTED = SDXL_WORKFLOW_IDS | QWEN_IDS | {ANIMA_ID, NETA_ID} | QWEN21_IDS
 I2I = "wai_i2i_basic"
 NUMERICAL = ("width", "height", "steps", "cfg", "denoise", "control_strength", "seed")
 
@@ -94,6 +94,10 @@ def adjustment_model_choices(draft, available):
             if item.workflow_id not in t2i:
                 continue
             choice = item
+        elif current == QWEN21_EDIT_ID:
+            if item.workflow_id != QWEN21_ID:
+                continue
+            choice = ImageModelChoice(item.label, current, item.filename)
         else:
             if (current not in SDXL_WORKFLOW_IDS or item.workflow_id != WAI_ID
                     or sdxl_checkpoint_kind(item.filename) != "illustrious"):
@@ -105,7 +109,8 @@ def adjustment_model_choices(draft, available):
         label = ("保存済み · " + model_display(current_name) if current_name
                  else "Qwen-Image 2512 · Lightning 4 Steps" if current == QWEN_FAST_ID
                  else "Qwen-Image 2512" if current == QWEN_ID
-                 else NETA_LABEL if current == NETA_ID else "保存済みモデル")
+                 else NETA_LABEL if current == NETA_ID
+                 else "Qwen-Image 2.1 · INT8" if current in QWEN21_IDS else "保存済みモデル")
         choices[key] = ImageModelChoice(label, current, current_name)
     return tuple(choices.values()), choices[key]
 
@@ -230,10 +235,16 @@ class ImageAdjustDraft(SinglePromptDraft):
         path = self.results[index]
         base = copy_frozen_asset(path, Path(self._temporary.name), "base_" + uuid.uuid4().hex)
         assets = dict(state.assets)
-        if state.workflow_id == I2I:
+        params, report = state.parameters, state.report
+        if state.workflow_id in (I2I, QWEN21_EDIT_ID):
             assets["image"] = base
-        next_state = AdjustmentState(state.workflow_id, state.parameters, assets,
-                                     state.context, base, path.name, state.report)
+        if state.workflow_id == QWEN21_EDIT_ID:
+            # The previous edit already produced this image. Re-applying its
+            # instruction to the new source would be a second edit, not replay.
+            params = {**params, "positive_prompt": native_image_edit.PENDING_PROMPT, "negative_prompt": ""}
+            report = None
+        next_state = AdjustmentState(state.workflow_id, params, assets,
+                                     state.context, base, path.name, report)
         try:
             self._restore_state(next_state)
         except BaseException:
@@ -243,8 +254,53 @@ class ImageAdjustDraft(SinglePromptDraft):
 
     @property
     def adjustment_route(self):
+        if self.workflow_id == QWEN21_EDIT_ID:
+            return "native"
         kind = self.controller.config["workflows"][self.workflow_id]["kind"]
         return kind if kind in ("t2i", "i2i") else "original"
+
+    def _prior_route_state(self, route):
+        workflows = self.controller.config["workflows"]
+        states = [state for _, state in self.revisions.entries[:self.revisions.position + 1]]
+        states.insert(0, self.revisions.original)
+        return next((state for state in reversed(states)
+                     if state.workflow_id != QWEN21_EDIT_ID
+                     and workflows.get(state.workflow_id, {}).get("kind") == route), None)
+
+    def available_routes(self):
+        workflows = self.controller.config["workflows"]
+        if self.adjustment_route == "native":
+            return ("native", *(route for route in ("t2i", "i2i") if self._prior_route_state(route) is not None))
+        routes = [route for route, workflow in (("t2i", WAI_ID), ("i2i", I2I), ("native", QWEN21_EDIT_ID))
+                  if supported_workflow(workflow, workflows)]
+        if self.adjustment_route not in routes:
+            routes.insert(0, self.adjustment_route)
+        return tuple(routes)
+
+    def _switch_native(self, checkpoint, registrations):
+        workflows = self.controller.config["workflows"]
+        if not supported_workflow(QWEN21_EDIT_ID, workflows):
+            raise OrchestratorError("Qwen-Image 2.1の編集ワークフローがありません")
+        if checkpoint:
+            split_checkpoint_option({"checkpoint_model": checkpoint}, {QWEN21_EDIT_ID})
+        choice = ImageModelChoice("", QWEN21_EDIT_ID, checkpoint)
+        params = {**defaults_for(workflows, choice, registrations=registrations),
+                  "positive_prompt": native_image_edit.PENDING_PROMPT, "negative_prompt": "",
+                  "seed": self.parameters["seed"],
+                  **image_loras.retain_compatible(self.parameters, QWEN21_EDIT_ID, progress=self.controller.note)}
+        if checkpoint:
+            params["checkpoint_model"] = checkpoint
+        if self.workflow_id in QWEN21_IDS and checkpoint == self.parameters.get("checkpoint_model"):
+            for key in ("steps", "cfg"):
+                params[key] = self.parameters[key]
+        assets = {"image": self.base_image, "mask_image": None,
+                  "pose_image": None, "composition_image": None}
+        validated = _validated(workflows, QWEN21_EDIT_ID, params, assets)
+        check_cancel(self.controller.cancel_event)
+        self._restore_state(AdjustmentState(QWEN21_EDIT_ID, validated, assets,
+                            {**self.context, "prompt_profile": None}, self.base_image, self.base_name, None))
+        self.record_state("Qwenネイティブ編集へ変更")
+        self.controller.note("画像調整: 基準画像をネイティブ編集の入力に設定しました。新しい修正指示を入力してください")
 
     def _base_dimensions(self):
         try:
@@ -264,9 +320,21 @@ class ImageAdjustDraft(SinglePromptDraft):
 
     def switch_adjustment_route(self, route, *, checkpoint=None, registrations=()):
         """Explicitly change source routing, never auto-switch an architecture."""
-        if self._closed or route not in ("t2i", "i2i"):
+        if self._closed or route not in ("t2i", "i2i", "native"):
             raise OrchestratorError("調整方式が不正です")
         if route == self.adjustment_route:
+            return
+        if route == "native":
+            if checkpoint is None and self.workflow_id == QWEN21_ID:
+                checkpoint = self.parameters.get("checkpoint_model")
+            return self._switch_native(checkpoint, registrations)
+        if self.workflow_id == QWEN21_EDIT_ID:
+            state = self._prior_route_state(route)
+            if state is None:
+                raise OrchestratorError("復元できる元の生成方式がありません。ネイティブ編集の命令をT2Iプロンプトに流用しません")
+            check_cancel(self.controller.cancel_event)
+            self._restore_state(state)
+            self.record_state("ネイティブ編集前の条件を復元")
             return
         target = WAI_ID if route == "t2i" else I2I
         workflows = self.controller.config["workflows"]
@@ -311,17 +379,20 @@ class ImageAdjustDraft(SinglePromptDraft):
             phase="observation" if visual else "rewrite", observation=None,
         )
         try:
-            if self.workflow_id == I2I:
+            if self.workflow_id in (I2I, QWEN21_EDIT_ID):
                 # The actual frozen output, not the original I2I input, is
                 # both the VLM's subject and the next diffusion source.
                 self.assets = {"image": self.base_image, "mask_image": None,
                                "pose_image": None, "composition_image": None}
                 self.parameters = _validated(self.controller.config["workflows"],
                                              self.workflow_id, self.parameters, self.assets)
-            updated, report = image_prompts.rewrite_adjustment(
-                self, instruction, with_report=True, visual=visual,
-                on_observation=lambda value: self._diagnostic_update(
-                    diagnostic, phase="rewrite", observation=value))
+            observe = lambda value: self._diagnostic_update(diagnostic, phase="rewrite", observation=value)
+            if self.workflow_id == QWEN21_EDIT_ID:
+                updated, report = native_image_edit.plan(
+                    self, instruction, visual=visual, on_observation=observe)
+            else:
+                updated, report = image_prompts.rewrite_adjustment(
+                    self, instruction, with_report=True, visual=visual, on_observation=observe)
             check_cancel(self.controller.cancel_event)
             self.parameters = _validated(self.controller.config["workflows"],
                                          self.workflow_id, updated, self.assets)
@@ -345,7 +416,7 @@ class ImageAdjustDraft(SinglePromptDraft):
 
     @property
     def checkpoint_selectable(self):
-        return self.workflow_id in SDXL_WORKFLOW_IDS or self.workflow_id in (ANIMA_ID, QWEN_ID, QWEN21_ID)
+        return self.workflow_id in SDXL_WORKFLOW_IDS | QWEN21_IDS | {ANIMA_ID, QWEN_ID}
 
     def fixed_sampler(self, checkpoint=None):
         if checkpoint is None:
@@ -420,12 +491,17 @@ class ImageAdjustDraft(SinglePromptDraft):
         if self.t2i_choices():
             return self.switch_t2i(choice.workflow_id, choice.filename,
                                    registrations=registrations, complete_missing=True)
-        if (choice.workflow_id != self.workflow_id or self.workflow_id not in SDXL_WORKFLOW_IDS
-                or sdxl_checkpoint_kind(choice.filename) != "illustrious"):
-            raise OrchestratorError("参照画像・マスク・ポーズを保持できるSDXLモデルを選択してください")
+        if choice.workflow_id != self.workflow_id or (
+                self.workflow_id != QWEN21_EDIT_ID and
+                (self.workflow_id not in SDXL_WORKFLOW_IDS or sdxl_checkpoint_kind(choice.filename) != "illustrious")):
+            raise OrchestratorError("現在の編集方式に対応するモデルを選択してください")
         if choice.filename == model_selection_filename(self.workflow_id, self.parameters):
             return
-        params = {**self.parameters, "checkpoint_model": choice.filename}
+        params = dict(self.parameters)
+        if choice.filename:
+            params["checkpoint_model"] = choice.filename
+        else:
+            params.pop("checkpoint_model", None)
         defaults = defaults_for(self.controller.config["workflows"], choice, registrations=registrations)
         for key in ("steps", "cfg"):
             if key in defaults:
@@ -470,11 +546,20 @@ class ImageAdjustDraft(SinglePromptDraft):
             else:
                 params.pop("checkpoint_model", None)
         params = _validated(self.controller.config["workflows"], self.workflow_id, params, self.assets)
+        if self.workflow_id == QWEN21_EDIT_ID and any(
+                params.get(key) != self.parameters.get(key) for key in image_prompts.FIELDS):
+            self.report = None  # manual instruction no longer matches the displayed plan
         self.parameters = params
 
     def revise(self, operation, cache, *, japanese=None, instruction=""):
         if operation != "regenerate":
-            return super().revise(operation, cache, japanese=japanese, instruction=instruction)
+            before = self.english()
+            result = super().revise(operation, cache, japanese=japanese, instruction=instruction)
+            if self.workflow_id == QWEN21_EDIT_ID and self.english() != before:
+                self.report = None
+            return result
+        if self.workflow_id == QWEN21_EDIT_ID:
+            return self.apply_adjustment(instruction)
         result = image_prompts.rewrite_adjustment(self, instruction)
         self.parameters = _validated(self.controller.config["workflows"], self.workflow_id,
                                      result, self.assets)
@@ -494,6 +579,25 @@ class ImageAdjustDraft(SinglePromptDraft):
                                             camera_update=spec)
         self.parameters = _validated(self.controller.config["workflows"], self.workflow_id,
                                      result, self.assets)
+
+    def generate(self):
+        if self.workflow_id != QWEN21_EDIT_ID:
+            return super().generate()
+        if native_image_edit.pending(self.parameters):
+            raise OrchestratorError("新しい修正指示を反映してからネイティブ編集を生成してください")
+        # Keep the source entry's request for non-native modes. A native-edit
+        # history must describe THIS edit, rather than the original T2I request.
+        previous = self.request
+        if self.report and self.report.get("mode") == QWEN21_EDIT_ID:
+            self.request = self.report["instruction"]
+        elif (self.revisions.original.workflow_id != QWEN21_EDIT_ID
+              or self.parameters["positive_prompt"] != self.revisions.original.parameters["positive_prompt"]
+              or self.assets.get("image") != self.revisions.original.assets.get("image")):
+            self.request = self.parameters["positive_prompt"]
+        try:
+            return super().generate()
+        finally:
+            self.request = previous
 
     def generate_variant(self, *, fixed_seed=True):
         """A random seed is chosen once, and becomes visible only on success."""

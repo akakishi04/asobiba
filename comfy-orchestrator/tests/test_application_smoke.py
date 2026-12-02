@@ -435,6 +435,49 @@ class ApplicationSmokeTests(unittest.TestCase):
                     with patch.object(gui.messagebox, "askyesno", return_value=True):
                         window._act("continue")
                     self.assertEqual(app.adjust_draft.assets["image"], app.adjust_draft.base_image)
+                    # Native Qwen edit is a third route, with no denoise or
+                    # paired T2I prompt. Execute via the same foreground worker.
+                    from comfy_orchestrator.model_profiles import QWEN21_EDIT_ID
+                    self.assertIn("Qwen編集", window.route_box.cget("values"))
+                    with patch.object(gui.messagebox, "askyesno", return_value=True):
+                        window.route_var.set("Qwen編集")
+                        window._switch_route()
+                        while True:
+                            kind, data = app.messages.get(timeout=5)
+                            app.event_router.dispatch(kind, data)
+                            if kind == "idle":
+                                break
+                    self.assertEqual(app.adjust_draft.workflow_id, QWEN21_EDIT_ID)
+                    self.assertEqual(set(window.numeric), {"steps", "cfg", "seed"})
+                    self.assertFalse(window.vision.get())
+                    self.assertEqual(window.strength_row.winfo_manager(), "")
+                    self.assertEqual(str(window.formats_button.cget("state")), "disabled")
+                    window.instruction.insert("1.0", "背景を夜に")
+                    def native_reply(client, instance, system, payload, schema, name, validate, *args, **kwargs):
+                        self.assertEqual(name, "image_adjust_native_edit")
+                        return validate({"positive_prompt": "Change the background of <image1> to night.",
+                                         "negative_prompt": "",
+                                         "report": {"preserve": [], "change": ["背景を夜に"], "remove": []}})
+                    def native_prepared(controller, request, workflow, params, **kwargs):
+                        self.assertEqual(request, "背景を夜に")
+                        self.assertEqual(workflow, QWEN21_EDIT_ID)
+                        self.assertEqual(kwargs["image"], app.adjust_draft.base_image)
+                        self.assertNotIn("denoise", params)
+                        self.assertEqual(params["positive_prompt"], "Change the background of <image1> to night.")
+                        return {"status": "completed", "workflow_id": workflow, "parameters": params}, [derived], "native-history"
+                    with patch.object(app.adjust_draft, "_session", side_effect=lambda action: action(None, None)), \
+                            patch("comfy_orchestrator.native_image_edit.request_validated", side_effect=native_reply), \
+                            patch.object(GenerationController, "generate_prepared", native_prepared):
+                        window.run_edit_button.invoke()
+                        self.assertTrue(app.working)
+                        while True:
+                            kind, data = app.messages.get(timeout=5)
+                            app.event_router.dispatch(kind, data)
+                            if kind == "idle":
+                                break
+                    self.assertEqual(window.selected_result(), derived)
+                    self.assertIn("背景を夜に", window.report_view.get("1.0", "end-1c"))
+                    self.assertEqual(window.instruction.get("1.0", "end-1c"), "")
                     adjust_folder = Path(app.adjust_draft._temporary.name)
                     app._close_adjust()
                     self.assertFalse(adjust_folder.exists())
