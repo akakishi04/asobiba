@@ -120,7 +120,10 @@ class ResponsivenessTests(unittest.TestCase):
             table = Mock()
             table.selection.return_value = (entry.id,)
             table.get_children.return_value = (entry.id,)
+            table.exists.return_value = True
+            table.parent.return_value = ""
             view = SimpleNamespace(history_table=table, history_entries={entry.id: entry},
+                                   _group_members={}, group_comparisons=Var(True),
                                    on_selection=Mock(), history_details=Mock())
             HistoryView.apply_entries(view, [store.get(entry.id)])
             table.delete.assert_not_called()

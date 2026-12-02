@@ -73,13 +73,14 @@ class InitialGeometryTests(unittest.TestCase):
         )
         self.assertLess(
             result_source.index('preview_actions.pack(side="bottom"'),
-            result_source.index('self.image_label = ttk.Label('),
+            result_source.index('self.image_label = ImageViewport('),
         )
         self.assertIn('self.form_canvas.create_window(', form_source)
         self.assertIn('self.form_canvas.configure(yscrollcommand=', form_source)
         self.assertIn('for col in (1, 3):', form_source)
         self.assertIn('preview_meta.pack(side="bottom", fill="x")', result_source)
-        self.assertIn('history_meta.pack(side="bottom", fill="x"', history_source)
+        self.assertIn('content.add(history_meta, weight=2)', history_source)
+        self.assertIn('self.history_image = ImageViewport(', history_source)
         self.assertNotIn('self.root.geometry("1240x910")', source)
         self.assertNotIn('self.root.minsize(960, 760)', source)
         self.assertNotIn('self.logs_panel.pack(fill="x")', source)
