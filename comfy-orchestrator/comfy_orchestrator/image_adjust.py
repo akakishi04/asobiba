@@ -11,7 +11,7 @@ from .input_snapshot import copy_frozen_asset
 from .adjustment_history import AdjustmentHistory, AdjustmentState
 from .adjustment_diagnostics import AdjustmentDiagnostics, image_identity
 from .jobs import JobCancellationRequested
-from . import image_prompts, camera_spec, image_loras, native_image_edit
+from . import image_prompts, camera_spec, image_loras, native_image_edit, edit_scope
 from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL, QWEN21_ID, QWEN21_EDIT_ID, QWEN21_IDS,
                              ImageModelChoice, defaults_for)
 from .model_registry import model_display
@@ -154,6 +154,7 @@ class ImageAdjustDraft(SinglePromptDraft):
             draft.result_parameters = []
             draft.result_states = []
             draft.report = None
+            draft.edit_observation_cache = edit_scope.ObservationCache()
             draft.revisions = AdjustmentHistory(AdjustmentState.capture(draft))
             draft.group_id = uuid.uuid4().hex
             draft.source_history_id = entry.id

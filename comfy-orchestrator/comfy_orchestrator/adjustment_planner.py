@@ -176,8 +176,46 @@ def report_text(report):
         lines.extend("  ・" + item for item in report[key])
         if not report[key]:
             lines.append("  取得不可" if key in report.get("report_unavailable", ()) else "  なし")
+    scope = report.get("edit_scope")
+    if scope:
+        from . import edit_scope
+        entities = {row["id"]: row for row in (report.get("observation") or {}).get("entities", [])}
+
+        def target(key):
+            row = entities.get(key)
+            if row is None:
+                return ""
+            return f"{row['description']}（画面{edit_scope.REGION_JA[row['region']]} / {key}）"
+
+        lines.extend(("", "編集範囲（実行命令の構成）", "直接変更"))
+        for row in scope["direct_changes"]:
+            lines.append("  ・" + row["description"])
+            if row["target_id"]:
+                lines.append("    対象: " + target(row["target_id"]))
+            if row["anchor_id"]:
+                lines.append("    配置基準: " + target(row["anchor_id"]))
+        lines.append("連動変更")
+        for row in scope["linked_changes"]:
+            lines.append("  ・" + row["description"] + " / " + target(row["target_id"]))
+            lines.append("    理由: " + row["reason"])
+        if not scope["linked_changes"]:
+            lines.append("  なし")
+        if scope["uncertainties"]:
+            lines.append("編集範囲の不明点")
+            lines.extend("  ・" + item for item in scope["uncertainties"])
     if report["observation"]:
+        observation = report["observation"]
         lines.extend(("", "画像認識結果（LLMによる観察・誤認識の可能性あり）"))
-        lines.extend(label + ": " + report["observation"][key]
-                     for key, label in OBSERVATION_FIELDS.items())
+        if report.get("observation_cache_hit"):
+            lines.append("同じ基準画像の認識キャッシュを再利用")
+        lines.extend(label + ": " + observation[key] for key, label in OBSERVATION_FIELDS.items())
+        if "entities" in observation:
+            from . import edit_scope
+            lines.extend(("", "認識した対象"))
+            for row in observation["entities"]:
+                lines.append(f"  ・{row['id']}: {row['description']}（{edit_scope.KIND_JA[row['kind']]} / 画面{edit_scope.REGION_JA[row['region']]}）")
+            lines.append("認識した関係")
+            for row in observation["relations"]:
+                basis = "観察" if row["basis"] == "observed" else "推定"
+                lines.append(f"  ・{row['from']} → {row['to']} {edit_scope.RELATION_JA[row['kind']]} [{basis}]: {row['detail']}")
     return "\n".join(lines)

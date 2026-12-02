@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import threading
 
-from comfy_orchestrator import core, image_prompts, camera_spec, adjustment_planner, lmstudio, native_image_edit
+from comfy_orchestrator import core, image_prompts, camera_spec, adjustment_planner, lmstudio, native_image_edit, edit_scope
 from comfy_orchestrator.adjustment_history import AdjustmentState
 from comfy_orchestrator.history import HistoryStore
 from comfy_orchestrator.image_adjust import ImageAdjustDraft, can_adjust, I2I, adjustment_model_choices
@@ -682,37 +682,57 @@ class ImageAdjustmentTests(unittest.TestCase):
         draft.switch_adjustment_route("native")
         source = draft.base_image
         request = "背景を夜に変えて"
-        positive = "Change the background of <image1> to nighttime. Preserve the subject and other details."
-        reply = {"positive_prompt": positive, "negative_prompt": "",
-                 "report": {"preserve": ["対象を維持"], "change": ["背景を夜に"], "remove": []}}
-        observation = {key: "観察" for key in adjustment_planner.OBSERVATION_FIELDS}
+        reply = {"direct_changes": [{"id": "d1", "operation": "modify",
+                                     "target_id": "", "anchor_id": "",
+                                     "description": "背景を夜に",
+                                     "instruction": "Change the background to nighttime."}],
+                 "linked_changes": [], "preserve": ["対象を維持"],
+                 "preserve_instruction": "Preserve the subject.",
+                 "uncertainties": [], "negative_prompt": ""}
+        positive = ("Edit <image1> as follows. Change the background to nighttime. "
+                    "Preserve the subject. Keep all other content unchanged.")
+        observation = {**{key: "観察" for key in adjustment_planner.OBSERVATION_FIELDS},
+                       "entities": [{"id": "e1", "kind": "subject", "description": "木",
+                                     "locator": "the tree", "region": "center"}],
+                       "relations": []}
+        client = SimpleNamespace(settings=self.config["llm"])
         seen = []
         def compile_edit(client, instance, system, payload, schema, name, validate, *args, **kwargs):
             self.assertEqual(name, "image_adjust_native_edit")
-            self.assertIn("direct English instruction", system)
-            self.assertIn("Do not return model names", system)
+            self.assertIn("structured scope and direct English commands", system)
+            self.assertIn("No model, file path", system)
             data = json.loads(payload)
             self.assertEqual(set(data), {"latest_instruction", "source", "visual_observation"})
             self.assertEqual(data["latest_instruction"], request)
             self.assertEqual(data["source"], "<image1>")
-            self.assertEqual(set(schema["required"]), {"positive_prompt", "negative_prompt", "report"})
+            self.assertEqual(set(schema["required"]), set(edit_scope.scope_schema()["required"]))
+            self.assertEqual(kwargs["temperature"], 0)
             seen.append(data)
             return validate(reply)
-        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)) as session, \
+        with patch.object(draft, "_session", side_effect=lambda action, **kw: action(client, "instance")) as session, \
                 patch.object(native_image_edit, "request_validated", side_effect=compile_edit), \
-                patch.object(adjustment_planner, "observe_source", return_value=observation) as observe:
+                patch.object(edit_scope, "observe", return_value=observation) as observe:
             draft.apply_adjustment(request, visual=False)
             observe.assert_not_called()
             self.assertIsNone(seen[0]["visual_observation"])
             draft.apply_adjustment(request, visual=True)
-            self.assertEqual(observe.call_args.args[2], source)
+            self.assertEqual(observe.call_args.args[3], source.read_bytes())
             self.assertEqual(seen[1]["visual_observation"], observation)
-            self.assertEqual(session.call_count, 2)
+            self.assertFalse(draft.report["observation_cache_hit"])
+            draft.apply_adjustment(request, visual=True)
+            observe.assert_called_once()
+            self.assertEqual(seen[2]["visual_observation"], observation)
+            self.assertTrue(draft.report["observation_cache_hit"])
+            self.assertEqual(session.call_count, 3)
         self.assertEqual(draft.parameters["positive_prompt"], positive)
         self.assertNotIn(image_prompts.KEY, draft.parameters)
         self.assertEqual(draft.report["instruction"], request)
         self.assertEqual(draft.report["observation"], observation)
+        self.assertEqual(draft.report["edit_scope"], reply)
         self.assertEqual(draft.report["mode"], QWEN21_EDIT_ID)
+        self.assertIn("認識キャッシュを再利用", adjustment_planner.report_text(draft.report))
+        self.assertTrue(any(r.get("report", {}).get("edit_scope") == reply
+                            for r in self.diagnostics(draft)))
         self.assertEqual(draft.assets["image"], source)
         self.controller.generate_prepared.side_effect = lambda req, workflow, params, **kw: (
             {"status":"completed", "workflow_id":workflow, "parameters":params}, [self.other], "native-result")
@@ -787,14 +807,17 @@ class ImageAdjustmentTests(unittest.TestCase):
         draft = self.draft()
         draft.switch_adjustment_route("native")
         before = AdjustmentState.capture(draft)
-        for positive, negative in (
-                ("A blue tree.", ""),
-                ("Change <image1> to match <image2>.", ""),
-                ("Change <image1> to a blue tree.", "Ensure the original composition remains distinct."),
-                (native_image_edit.PENDING_PROMPT, "")):
-            reply = {"positive_prompt": positive, "negative_prompt": negative,
-                     "report": {"preserve": [], "change": [], "remove": []}}
-            with self.subTest(positive=positive, negative=negative), \
+        valid = {"direct_changes": [{"id":"d1", "operation":"modify", "target_id":"",
+                  "anchor_id":"", "description":"木を青く", "instruction":"Make the tree blue."}],
+                  "linked_changes":[], "preserve":[], "preserve_instruction":"",
+                  "uncertainties":[], "negative_prompt":""}
+        wrong_source = copy.deepcopy(valid)
+        wrong_source["direct_changes"][0]["instruction"] = "Change <image1> to match <image2>."
+        unknown_target = copy.deepcopy(valid)
+        unknown_target["direct_changes"][0]["target_id"] = "e1"
+        for reply in (dict(valid, direct_changes=[]), wrong_source, unknown_target,
+                      dict(valid, negative_prompt="Ensure the original composition remains distinct.")):
+            with self.subTest(reply=reply), \
                     patch.object(draft, "_session", side_effect=lambda action, **kw: action(None, None)), \
                     patch.object(native_image_edit, "request_validated", side_effect=lambda c,i,s,p,sc,n,v,*a,**kw: v(reply)):
                 with self.assertRaises(core.OrchestratorError):

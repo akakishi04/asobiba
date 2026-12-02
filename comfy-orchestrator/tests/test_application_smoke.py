@@ -455,15 +455,17 @@ class ApplicationSmokeTests(unittest.TestCase):
                     window.instruction.insert("1.0", "背景を夜に")
                     def native_reply(client, instance, system, payload, schema, name, validate, *args, **kwargs):
                         self.assertEqual(name, "image_adjust_native_edit")
-                        return validate({"positive_prompt": "Change the background of <image1> to night.",
-                                         "negative_prompt": "",
-                                         "report": {"preserve": [], "change": ["背景を夜に"], "remove": []}})
+                        return validate({"direct_changes": [{"id":"d1", "operation":"modify",
+                                         "target_id":"", "anchor_id":"", "description":"背景を夜に",
+                                         "instruction":"Change the background to night."}],
+                                         "linked_changes":[], "preserve":[], "preserve_instruction":"",
+                                         "uncertainties":[], "negative_prompt":""})
                     def native_prepared(controller, request, workflow, params, **kwargs):
                         self.assertEqual(request, "背景を夜に")
                         self.assertEqual(workflow, QWEN21_EDIT_ID)
                         self.assertEqual(kwargs["image"], app.adjust_draft.base_image)
                         self.assertNotIn("denoise", params)
-                        self.assertEqual(params["positive_prompt"], "Change the background of <image1> to night.")
+                        self.assertEqual(params["positive_prompt"], "Edit <image1> as follows. Change the background to night. Keep all other content unchanged.")
                         return {"status": "completed", "workflow_id": workflow, "parameters": params}, [derived], "native-history"
                     with patch.object(app.adjust_draft, "_session", side_effect=lambda action: action(None, None)), \
                             patch("comfy_orchestrator.native_image_edit.request_validated", side_effect=native_reply), \
@@ -477,6 +479,7 @@ class ApplicationSmokeTests(unittest.TestCase):
                                 break
                     self.assertEqual(window.selected_result(), derived)
                     self.assertIn("背景を夜に", window.report_view.get("1.0", "end-1c"))
+                    self.assertIn("編集範囲（実行命令の構成）", window.report_view.get("1.0", "end-1c"))
                     self.assertEqual(window.instruction.get("1.0", "end-1c"), "")
                     adjust_folder = Path(app.adjust_draft._temporary.name)
                     app._close_adjust()
