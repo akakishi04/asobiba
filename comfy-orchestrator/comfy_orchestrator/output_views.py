@@ -9,9 +9,9 @@ import base64
 from tkinter import ttk
 
 from .video_preview import VideoPreview
-from .preview_geometry import preview_subsample
+from .image_viewport import ImageViewport
 from .output_collection import IMAGE_EXTENSIONS, is_video_output
-from .history import HistoryEntry, HistoryQuery, HistoryPage
+from .history import HistoryEntry, HistoryQuery, HistoryPage, history_display_key
 from .history_thumbnails import ThumbnailLoader
 from .image_adjust import can_adjust, image_file
 from .history_presentation import history_row, history_summary, history_can_replay, history_action_state
@@ -38,7 +38,7 @@ class ResultView(ttk.Frame):
         preview_actions.pack(side="bottom", fill="x", pady=(5, 0))
         preview_meta = ttk.Frame(self)
         preview_meta.pack(side="bottom", fill="x")
-        self.image_label = ttk.Label(self, text="生成結果なし", anchor="center")
+        self.image_label = ImageViewport(self, height=240, placeholder="生成結果なし")
         self.image_label.pack(fill="both", expand=True)
         self.result_video = VideoPreview(self, height=240)
         ttk.Label(preview_meta, textvariable=self.result_info, wraplength=350).pack(anchor="w", pady=(3, 4))
@@ -97,20 +97,10 @@ class ResultView(ttk.Frame):
             self.result_tools.pack_forget()
         if is_video_output(path):
             self.preview_photo = None
-            self.image_label.configure(image="", text="動画")
+            self.image_label.clear("動画")
             self.result_info.set(path.name if len(self.image_paths) == 1 else "")
             return
-        try:
-            photo = tk.PhotoImage(file=str(path))
-            scale = preview_subsample(
-                photo.width(), photo.height(),
-                self.image_label.winfo_width(), self.image_label.winfo_height(), 400,
-            )
-            self.preview_photo = photo.subsample(scale, scale)
-            self.image_label.configure(image=self.preview_photo, text="")
-        except tk.TclError:
-            self.preview_photo = None
-            self.image_label.configure(image="", text="プレビュー非対応")
+        self.image_label.set_source(path)
         self.result_info.set(path.name if len(self.image_paths) == 1 else "")
 
     def selected_path(self):
@@ -139,7 +129,7 @@ class ResultView(ttk.Frame):
         else:
             self.set_video(None)
             self.preview_photo = None
-            self.image_label.configure(image="", text="出力なし")
+            self.image_label.clear("出力なし")
             self.result_info.set("")
             self.result_tools.pack_forget()
             self.open_button.configure(state="disabled")
@@ -171,6 +161,7 @@ class HistoryView(ttk.Frame):
     def __init__(self, master, actions: HistoryActions):
         super().__init__(master, padding=8)
         self.history_entries: dict[str, HistoryEntry] = {}
+        self._group_members = {}
         self._history_selection_key = None
         self._history_preview_key = None
         self.history_preview_photo = None
@@ -189,8 +180,6 @@ class HistoryView(ttk.Frame):
         self._thumb_visible = False
         history_actions = ttk.Frame(self)
         history_actions.pack(side="bottom", fill="x", pady=(5, 0))
-        history_meta = ttk.Frame(self)
-        history_meta.pack(side="bottom", fill="x", pady=(5, 0))
         filter_bar = ttk.Frame(self)
         filter_bar.pack(fill="x", pady=(0, 4))
         self.search_text = tk.StringVar(master=self, value="")
@@ -206,6 +195,8 @@ class HistoryView(ttk.Frame):
                         command=self._toggle_thumbnails).pack(side="left")
         pages = ttk.Frame(self)
         pages.pack(fill="x", pady=(0, 4))
+        self.group_comparisons = tk.BooleanVar(master=self, value=True)
+        ttk.Checkbutton(pages, text="比較をまとめる", variable=self.group_comparisons).pack(side="left", padx=(0, 4))
         self.archive_filter = tk.BooleanVar(master=self, value=False)
         ttk.Checkbutton(pages, text="非表示", variable=self.archive_filter).pack(side="left")
         self.favorite_button = ttk.Button(pages, text="★追加", state="disabled",
@@ -221,12 +212,17 @@ class HistoryView(ttk.Frame):
         self.prev_page = ttk.Button(pages, text="‹", width=3, state="disabled", command=lambda: self._page(-1))
         self.prev_page.pack(side="right")
         self._oldest_first = False
-        for variable in (self.search_text, self.kind_filter, self.favorite_filter, self.archive_filter):
+        for variable in (self.search_text, self.kind_filter, self.favorite_filter, self.archive_filter,
+                         self.group_comparisons):
             variable.trace_add("write", self._filter_changed)
 
         history_columns = ("date", "workflow", "seed")
-        table_holder = ttk.Frame(self)
-        table_holder.pack(fill="both", expand=True)
+        content = ttk.Panedwindow(self, orient="vertical")
+        content.pack(fill="both", expand=True)
+        table_holder = ttk.Frame(content)
+        history_meta = ttk.Frame(content)
+        content.add(table_holder, weight=1)
+        content.add(history_meta, weight=2)
         self.history_table = ttk.Treeview(
             table_holder, columns=history_columns, show="tree headings",
             selectmode="extended", height=6,
@@ -249,18 +245,15 @@ class HistoryView(ttk.Frame):
         table_holder.columnconfigure(0, weight=1)
         table_holder.rowconfigure(0, weight=1)
         self.history_table.bind("<<TreeviewSelect>>", actions.select)
-        self.history_table.bind("<Double-1>", lambda e: actions.restore()
-                                if self.history_table.identify_region(e.x, e.y) in ("tree", "cell") else None)
+        self.history_table.bind("<Double-1>", lambda e: self._double_click(e, actions))
 
         self.history_details = tk.StringVar(value="")
         ttk.Label(
             history_meta, textvariable=self.history_details,
             wraplength=420, style="Muted.TLabel",
         ).pack(anchor="w", fill="x", pady=(8, 5))
-        self.history_image = ttk.Label(
-            history_meta, text="履歴画像", anchor="center",
-        )
-        self.history_image.pack(fill="x", pady=(0, 4))
+        self.history_image = ImageViewport(history_meta, height=180, placeholder="履歴画像")
+        self.history_image.pack(fill="both", expand=True, pady=(0, 4))
         self.history_video = VideoPreview(history_meta, height=180)
         first_row = ttk.Frame(history_actions)
         first_row.pack(fill="x", pady=(2, 4))
@@ -297,6 +290,25 @@ class HistoryView(ttk.Frame):
         self.adjust_button = ttk.Button(self.history_tools, text="調整する", command=actions.adjust,
                                         style="Compact.TButton")
 
+    def _double_click(self, event, actions):
+        if self.history_table.identify_region(event.x, event.y) not in ("tree", "cell"):
+            return
+        row = self.history_table.identify_row(event.y)
+        if row in self._group_members:
+            self.history_table.selection_set(row)
+            actions.compare()
+            return "break"
+        if row in self.history_entries:
+            actions.restore()
+
+    def selected_comparison_group(self):
+        if self._history_read_pending:
+            return None
+        selected = self.history_table.selection()
+        if len(selected) == 1 and selected[0] in self._group_members:
+            return selected[0][2:]
+        return None
+
     def _toggle_thumbnails(self):
         enabled = self.thumbnail_mode.get()
         self.history_table.configure(style="HistoryThumb.Treeview" if enabled else "Treeview")
@@ -310,8 +322,9 @@ class HistoryView(ttk.Frame):
             self._thumb_timer = None
         self._thumb_key = None
         if clear:
-            for row_id in self.history_table.get_children():
-                self.history_table.item(row_id, image="")
+            for row_id in (*self.history_entries, *self._group_members):
+                if self.history_table.exists(row_id):
+                    self.history_table.item(row_id, image="")
             self._thumb_photos.clear()
 
     def _refresh_thumbnails(self):
@@ -322,6 +335,8 @@ class HistoryView(ttk.Frame):
             return
         items = tuple((entry.id, entry.first_image) for entry in self.history_entries.values()
                       if entry.first_image is not None)
+        items += tuple((key, rows[0].first_image) for key, rows in self._group_members.items()
+                       if rows[0].first_image is not None)
         if items == self._thumb_key:
             return
         self._stop_thumbnails(clear=True)
@@ -337,7 +352,8 @@ class HistoryView(ttk.Frame):
             if row_id is None:
                 finished = True
                 continue
-            if raw is None or row_id not in self.history_entries or not self.history_table.exists(row_id):
+            if (raw is None or (row_id not in self.history_entries and row_id not in self._group_members)
+                    or not self.history_table.exists(row_id)):
                 continue
             try:
                 photo = tk.PhotoImage(master=self, data=base64.b64encode(raw), format="png")
@@ -360,7 +376,8 @@ class HistoryView(ttk.Frame):
                  "連続動画": "continuous", "動画フレーム": "frame", "旧履歴": "legacy"}
         return HistoryQuery(self.search_text.get().strip()[:1000], kinds[self.kind_filter.get()],
                             self.favorite_filter.get(), self.archive_filter.get(),
-                            self._oldest_first, self._history_offset, self._history_page_size)
+                            self._oldest_first, self._history_offset, self._history_page_size,
+                            self.group_comparisons.get())
 
     def _filter_changed(self, *_args):
         self._history_offset = 0
@@ -408,7 +425,7 @@ class HistoryView(ttk.Frame):
         self._history_read_pending = False
         self._history_offset, self._history_total = page.offset, page.total
         start = page.offset + 1 if page.total else 0
-        self.page_text.set(f"{start}–{page.offset + len(page.entries)} / {page.total}件")
+        self.page_text.set(f"{start}–{page.offset + page.display_count} / {page.total}件")
         self.prev_page.configure(state="normal" if page.offset else "disabled")
         self.next_page.configure(state="normal" if page.offset + len(page.entries) < page.total else "disabled")
         self.apply_entries(page.entries, select_id)
@@ -416,34 +433,71 @@ class HistoryView(ttk.Frame):
             self.history_details.set("該当する素材がありません")
 
     def apply_entries(self, entries, select_id: str | None = None) -> None:
-        """Apply only changed rows; preserve scroll/selection on normal refresh."""
+        """Preserve leaf identity, selection, and user-expanded comparison groups."""
         table = self.history_table
         old_selected = tuple(table.selection())
-        old_entries = self.history_entries
+        old_entries, old_groups = self.history_entries, self._group_members
         new_entries = {entry.id: entry for entry in entries}
-        self.history_entries = new_entries
-        obsolete = [item for item in table.get_children() if item not in new_entries]
-        if obsolete:
-            table.delete(*obsolete)
+        grouped = self.group_comparisons.get()
+        groups, order = {}, []
         for entry in entries:
-            old = old_entries.get(entry.id)
-            if old is not None and old == entry:
-                continue
-            title, values = history_row(entry)
-            if old is None:
-                table.insert("", "end", iid=entry.id, text=title, values=values)
+            key = history_display_key(entry) if grouped and entry.comparison_group_id else entry.id
+            if key not in order:
+                order.append(key)
+            if key != entry.id:
+                groups.setdefault(key, []).append(entry)
+        self.history_entries, self._group_members = new_entries, groups
+        for key, members in groups.items():
+            first = members[0]
+            _, values = history_row(first)
+            request = first.request_text.replace("\n", " ").strip()[:60] or "(プロンプトなし)"
+            title = f"比較 ({len(members)}件) · {request}"
+            values = (values[0], "比較", values[2])
+            if not table.exists(key):
+                table.insert("", "end", iid=key, text=title, values=values, open=False)
             else:
-                table.item(entry.id, text=title, values=values)
-        ordered = tuple(new_entries)
-        if tuple(table.get_children()) != ordered:
-            table.set_children("", *ordered)
+                table.item(key, text=title, values=values)
+        # Reparent surviving leaves before deleting outdated parent groups.
+        for entry in entries:
+            parent = history_display_key(entry) if grouped and entry.comparison_group_id else ""
+            title, values = history_row(entry)
+            if parent:
+                model = history_summary(entry).split("  ·  ")
+                title = ("★ " if entry.favorite else "") + " / ".join(model[:1] + [
+                    Path(entry.parameters["checkpoint_model"]).name
+                    if isinstance(entry.parameters.get("checkpoint_model"), str) else entry.workflow_id
+                ])
+            if not table.exists(entry.id):
+                table.insert(parent, "end", iid=entry.id, text=title, values=values)
+            else:
+                if table.parent(entry.id) != parent:
+                    table.move(entry.id, parent, "end")
+                if old_entries.get(entry.id) != entry or bool(old_groups) != bool(groups):
+                    table.item(entry.id, text=title, values=values)
+                elif parent:
+                    table.item(entry.id, text=title, values=values)
+        for key in old_entries.keys() - new_entries.keys():
+            if table.exists(key):
+                table.delete(key)
+        for key in old_groups.keys() - groups.keys():
+            if table.exists(key):
+                table.delete(key)
+        for key, members in groups.items():
+            table.set_children(key, *(entry.id for entry in members))
+        if tuple(table.get_children()) != tuple(order):
+            table.set_children("", *order)
         requested = (select_id,) if select_id else old_selected
-        available = tuple(entry_id for entry_id in requested if entry_id in new_entries)
+        available = tuple(key for key in requested if key in new_entries or key in groups)
+        if select_id and select_id in new_entries:
+            parent = table.parent(select_id)
+            if parent:
+                table.item(parent, open=True)
         if available != tuple(table.selection()):
             table.selection_set(*available)
         if select_id and available:
             table.see(available[0])
-        if (old_selected != available or any(old_entries.get(key) != new_entries.get(key) for key in available)):
+        if old_selected != available or old_groups != groups or any(
+                old_entries.get(key) != new_entries.get(key) for key in available):
             self._history_selection_key = None
             self._history_preview_key = None
         self.on_selection()
@@ -453,11 +507,12 @@ class HistoryView(ttk.Frame):
     def selected_entries(self) -> list[HistoryEntry]:
         if getattr(self, "_history_read_pending", False):
             return []
-        return [
-            self.history_entries[entry_id]
-            for entry_id in self.history_table.selection()
-            if entry_id in self.history_entries
-        ]
+        selection = self.history_table.selection()
+        # Group rows are navigation, not individual generation records.
+        # Never apply a destructive/restore action to a subset of a mixed selection.
+        if any(key in self._group_members for key in selection):
+            return []
+        return [self.history_entries[key] for key in selection if key in self.history_entries]
 
     def set_video(self, path: Path | None) -> None:
         self.history_video.set_source(path)
@@ -467,7 +522,7 @@ class HistoryView(ttk.Frame):
         else:
             self.history_video.pack_forget()
             if not self.history_image.winfo_manager():
-                self.history_image.pack(fill="x", pady=(0, 4))
+                self.history_image.pack(fill="both", expand=True, pady=(0, 4))
 
     def refresh_selection(self, workflows, *, working, visible) -> None:
         # Only decode thumbnails when their tab is visible and generation idle.
@@ -477,6 +532,7 @@ class HistoryView(ttk.Frame):
         if not visible:
             return
         selected = self.selected_entries()
+        group = self.selected_comparison_group()
         if hasattr(self, "favorite_button"):
             all_favorite = bool(selected) and all(entry.favorite for entry in selected)
             self.favorite_button.configure(text="★解除" if all_favorite else "★追加",
@@ -484,7 +540,7 @@ class HistoryView(ttk.Frame):
             all_archived = bool(selected) and all(entry.archived for entry in selected)
             self.archive_button.configure(text="履歴に戻す" if all_archived else "非表示にする",
                                           state="normal" if selected and not working else "disabled")
-        selection_key = (tuple(entry.id for entry in selected), working)
+        selection_key = (tuple(entry.id for entry in selected), group, working)
         if getattr(self, "_history_selection_key", None) == selection_key:
             return
         self._history_selection_key = selection_key
@@ -498,7 +554,7 @@ class HistoryView(ttk.Frame):
                 (self.history_open_button, "open"), (self.history_restore_button, "restore"),
                 (self.history_compare_button, "compare"), (self.history_prompt_button, "prompt"),
             ):
-                button.configure(state="normal" if actions[key] else "disabled")
+                button.configure(state="normal" if actions[key] or (key == "compare" and group and not working) else "disabled")
             if hasattr(self, "history_request_button"):
                 self.history_request_button.configure(state="normal" if actions["request"] else "disabled")
             if hasattr(self, "history_character_button"):
@@ -513,18 +569,25 @@ class HistoryView(ttk.Frame):
                 self.history_tools.pack(fill="x", pady=(4, 0))
             else:
                 self.history_tools.pack_forget()
+        if group:
+            members = self._group_members["g:" + group]
+            self.set_video(None)
+            self._history_preview_key = None
+            self.history_details.set(f"比較グループ · {len(members)}件（展開で個別画像、比較で全結果）")
+            self.history_image.set_source(members[0].first_image)
+            return
         if not selected:
             self.set_video(None)
             self._history_preview_key = None
             self.history_details.set("")
-            self.history_image.configure(image="", text="")
+            self.history_image.clear("")
             self.history_preview_photo = None
             return
         if len(selected) > 1:
             self.set_video(None)
             self._history_preview_key = None
             self.history_details.set(f"{len(selected)}件選択中")
-            self.history_image.configure(image="", text="")
+            self.history_image.clear("")
             self.history_preview_photo = None
             return
 
@@ -539,25 +602,13 @@ class HistoryView(ttk.Frame):
         self.set_video(image if exists and is_video_output(image) else None)
         if not exists:
             self.history_preview_photo = None
-            self.history_image.configure(image="", text="画像ファイルが見つかりません")
+            self.history_image.clear("画像ファイルが見つかりません")
             return
         if is_video_output(image):
             self.history_preview_photo = None
-            self.history_image.configure(image="", text="動画")
+            self.history_image.clear("動画")
             return
-        try:
-            photo = tk.PhotoImage(file=str(image))
-            scale = preview_subsample(
-                photo.width(), photo.height(),
-                self.history_image.winfo_width(), self.history_image.winfo_height(), 120,
-            )
-            self.history_preview_photo = photo.subsample(scale, scale)
-            self.history_image.configure(image=self.history_preview_photo, text="")
-        except (tk.TclError, OSError):
-            self.history_preview_photo = None
-            self.history_image.configure(
-                image="", text="プレビュー非対応"
-            )
+        self.history_image.set_source(image)
 
     def set_busy(self, busy):
         self.history_video.set_enabled(not busy)

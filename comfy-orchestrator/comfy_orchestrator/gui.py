@@ -30,7 +30,6 @@ from .storage_report import storage_report
 from .operations_ui import OperationsWindow
 # Keep historical public helper imports for external callers.
 from .output_collection import output_media, output_images, output_destination
-from .comparison import ComparisonWindow
 from .history import HistoryStore, HistoryEntry
 from .jobs import JobJournal, JobCancellationRequested
 from .prompt_cache import PromptCache, CACHE_ERRORS
@@ -99,7 +98,7 @@ from .model_registry import (load_registrations, save_registrations, registered_
 from .model_manager_ui import ModelManagerWindow
 from .model_comparison import ComparisonStore, prepare_targets, run_comparison
 from . import comparison_restore
-from .model_comparison_ui import ModelComparisonWindow
+from .model_comparison_ui import ModelComparisonView
 from .camera_ui import choose_camera
 from .preview_geometry import preview_subsample
 
@@ -465,6 +464,10 @@ class Application:
         right = ttk.Frame(main)
         main.add(left, weight=3)
         main.add(right, weight=2)
+        self.main_panes, self.generation_pane = main, left
+        self._saved_sash = None
+        self._output_expanded = False
+        self._auto_comparison_expanded = False
 
         self.generation_view = GenerationView(
             left, self.root, colors, GenerationVariables(
@@ -586,6 +589,11 @@ class Application:
         self.pose_image.trace_add("write", lambda *_args: self._on_pose_image_changed())
         self.composition_image.trace_add("write", self._on_composition_image_changed)
 
+        output_bar = ttk.Frame(right)
+        output_bar.pack(fill="x", pady=(0, 3))
+        self.output_expand_button = ttk.Button(output_bar, text="表示領域を広げる",
+                                               command=self._toggle_output_area)
+        self.output_expand_button.pack(side="right")
         self.tabs = ttk.Notebook(right)
         self.tabs.pack(fill="both", expand=True)
         self.result_panel = ResultView(
@@ -1177,8 +1185,33 @@ class Application:
         selected = self._selected_history()
         return selected[0] if len(selected) == 1 else None
 
+    def _set_output_expanded(self, enabled):
+        if enabled == self._output_expanded:
+            return
+        if enabled:
+            try:
+                self._saved_sash = self.main_panes.sashpos(0)
+            except tk.TclError:
+                self._saved_sash = None
+            self.main_panes.forget(self.generation_pane)
+        else:
+            self.main_panes.insert(0, self.generation_pane, weight=3)
+            if self._saved_sash is not None:
+                self.main_panes.sashpos(0, self._saved_sash)
+        self._output_expanded = enabled
+        self.output_expand_button.configure(text="生成設定を表示" if enabled else "表示領域を広げる")
+
+    def _toggle_output_area(self):
+        self._auto_comparison_expanded = False
+        self._set_output_expanded(not self._output_expanded)
+
     def _output_tab_changed(self, _event=None) -> None:
         # Only a visible pane may own an active decoder.
+        comparison = getattr(self, "comparison_window", None)
+        if (getattr(self, "_auto_comparison_expanded", False)
+                and (comparison is None or self.tabs.select() != str(comparison))):
+            self._auto_comparison_expanded = False
+            self._set_output_expanded(False)
         if self.tabs.select() != str(self.result_panel):
             self.result_panel.result_video.stop()
         if self.tabs.select() != str(self.history_panel):
@@ -1416,6 +1449,10 @@ class Application:
         return True
 
     def _compare_selected_history(self) -> None:
+        group = self.history_panel.selected_comparison_group()
+        if group:
+            self._open_model_comparison(group_id=group)
+            return
         entries = self._selected_history()
         if len(entries) == 1 and getattr(entries[0], "comparison_group_id", None):
             self._open_model_comparison(group_id=entries[0].comparison_group_id)
@@ -1439,7 +1476,7 @@ class Application:
             messagebox.showerror("画像比較", "比較する画像ファイルが見つかりません")
             return
         try:
-            ComparisonWindow(self.root, left, right, *titles)
+            self._show_image_comparison(left, right, *titles)
         except (ValueError, OSError, tk.TclError) as exc:
             messagebox.showerror("画像比較", str(exc))
 
@@ -1504,14 +1541,12 @@ class Application:
             self._sync_camera_button()
             self.status.set("カメラ設定: " + camera_spec.summary(result))
 
-    def _open_model_comparison(self, group_id=None):
-        if self.working or self.character_analysis_running or self.single_draft is not None:
-            return
+    def _comparison_view(self):
         existing = self.comparison_window
         if existing is None or not existing.winfo_exists():
             choices = tuple(getattr(self, "_image_choices", {}).values())
-            self.comparison_window = ModelComparisonWindow(
-                self.root, self.comparison_store, choices,
+            self.comparison_window = ModelComparisonView(
+                self.tabs, self.comparison_store, choices,
                 width=self.width.get(), height=self.height.get(), seed=self.seed.get(),
                 steps=self.steps.get(), cfg=self.cfg.get(), camera=getattr(self, "camera_spec", {}),
                 on_start=self._start_model_comparison, on_cancel=self._request_cancel,
@@ -1519,15 +1554,34 @@ class Application:
                 on_open=self._open_path, on_close=self._close_model_comparison,
                 on_restore=self._restore_comparison, on_replay=self._replay_model_comparison,
             )
-        else:
-            existing.lift()
+            self.tabs.add(self.comparison_window, text="比較")
+        self.tabs.select(self.comparison_window)
+        if not self._output_expanded:
+            self._auto_comparison_expanded = True
+            self._set_output_expanded(True)
+        return self.comparison_window
+
+    def _open_model_comparison(self, group_id=None):
+        if self.working or self.character_analysis_running or self.single_draft is not None:
+            return
+        view = self._comparison_view()
+        view.show_model_mode()
         if group_id:
-            self.comparison_window.open_group(group_id)
+            view.open_group(group_id)
+
+    def _show_image_comparison(self, left, right, a, b):
+        if self.working:
+            return
+        self._comparison_view().show_images(left, right, a, b)
 
     def _close_model_comparison(self):
         if self.comparison_window is not None:
-            self.comparison_window.destroy()
-            self.comparison_window = None
+            # Keep the form/results and any active worker attached to the
+            # single tab; switching back never loses comparison state.
+            self.tabs.select(self.history_panel)
+            if self._auto_comparison_expanded:
+                self._auto_comparison_expanded = False
+                self._set_output_expanded(False)
 
     def _restore_comparison(self, manifest, index=None):
         if self.working or self.character_analysis_running or self.single_draft is not None:
@@ -2354,7 +2408,13 @@ class Application:
     def _open_history_output(self) -> None:
         entry = self._one_history()
         if entry and entry.first_image and entry.first_image.is_file():
-            self._open_path(entry.first_image)
+            if is_video_output(entry.first_image):
+                self._open_path(entry.first_image)
+            else:
+                self.tabs.select(self.history_panel)
+                self.history_panel.history_image.set_source(entry.first_image)
+                self.history_panel.history_image.fit()
+                self._set_output_expanded(True)
         else:
             messagebox.showinfo("履歴", "保存済みファイルを1件選択してください")
 

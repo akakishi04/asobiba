@@ -65,6 +65,32 @@ class HistoryLibraryTests(unittest.TestCase):
         self.assertEqual(clamped.offset, 6)
         self.assertEqual(clamped.entries, selected.entries)
 
+    def test_grouped_history_counts_comparisons_once_and_pages_whole_groups(self):
+        group_id = "b" * 32
+        children = [self.store.record(prompt_id=f"compare-{i}", workflow_id="wai_t2i_basic",
+                    kind="t2i", request_text="comparison run", parameters={"seed":99},
+                    images=[self.image], comparison_group_id=group_id, comparison_index=i)
+                    for i in range(4)]
+        single = self.record("single", text="independent")
+        page = self.store.query_entries(HistoryQuery(group_comparisons=True, limit=1),
+                                        select_id=children[2].id)
+        self.assertEqual(page.total, 2)
+        self.assertEqual(page.display_count, 1)
+        self.assertEqual([entry.id for entry in page.entries], [entry.id for entry in children])
+        other = self.store.query_entries(HistoryQuery(group_comparisons=True, limit=1,
+                                                        offset=1-page.offset))
+        self.assertEqual([entry.id for entry in other.entries], [single.id])
+        self.assertEqual(self.store.query_entries(HistoryQuery()).total, 5)
+        self.store.set_flags([children[1].id], favorite=True)
+        filtered = self.store.query_entries(HistoryQuery(group_comparisons=True, favorite_only=True))
+        self.assertEqual(filtered.total, 1)
+        self.assertEqual(filtered.entries[0].id, children[1].id)
+        self.store.set_flags([children[0].id], archived=True)
+        filtered = self.store.query_entries(HistoryQuery(group_comparisons=True, text="comparison"))
+        self.assertEqual(filtered.total, 1)
+        self.assertEqual(len(filtered.entries), 3)
+        self.assertEqual(self.store.get(children[0].id).archived, True)
+
     def test_filter_categories_do_not_mix_single_and_continuous(self):
         image = self.record("image")
         video = self.record("video", workflow=H3_I2V_ID, kind="i2v", path=self.video)

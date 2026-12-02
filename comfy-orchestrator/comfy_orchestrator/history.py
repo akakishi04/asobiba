@@ -62,6 +62,12 @@ class HistoryQuery:
     oldest_first: bool = False
     offset: int = 0
     limit: int = 50
+    group_comparisons: bool = False
+
+
+def history_display_key(entry):
+    return ("g:" + entry.comparison_group_id if entry.comparison_group_id
+            else "e:" + entry.id)
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,12 @@ class HistoryPage:
     entries: tuple[HistoryEntry, ...]
     total: int
     offset: int
+
+    @property
+    def display_count(self):
+        if self.query.group_comparisons:
+            return len({history_display_key(entry) for entry in self.entries})
+        return len(self.entries)
 
 
 class HistoryStore:
@@ -372,7 +384,8 @@ class HistoryStore:
                 or len(query.text) > 1000 or query.kind not in
                 ("all", "image", "video", "continuous", "frame", "legacy")
                 or type(query.offset) is not int or query.offset < 0
-                or type(query.limit) is not int or not 1 <= query.limit <= 200):
+                or type(query.limit) is not int or not 1 <= query.limit <= 200
+                or type(query.group_comparisons) is not bool):
             raise HistoryError("履歴の検索条件が不正です")
         where = ["archived = ?"]
         values = [int(query.archived)]
@@ -402,6 +415,8 @@ class HistoryStore:
         with self._connection() as con:
             # One read transaction gives the count and page the same snapshot.
             con.execute("BEGIN")
+            if query.group_comparisons:
+                return self._query_grouped(con, query, clause, values, direction, select_id)
             total = con.execute("SELECT COUNT(*) FROM generations WHERE " + clause, values).fetchone()[0]
             offset = min(query.offset // query.limit * query.limit,
                          ((total - 1) // query.limit * query.limit) if total else 0)
@@ -415,6 +430,32 @@ class HistoryStore:
             rows = con.execute(f"SELECT * FROM generations WHERE {clause} "
                                f"ORDER BY {order} LIMIT ? OFFSET ?",
                                [*values, query.limit, offset]).fetchall()
+        return HistoryPage(query, tuple(self._read_row(row) for row in rows), total, offset)
+
+    def _query_grouped(self, con, query, clause, values, direction, select_id):
+        """Page groups, not individual outputs. Filters still apply to each child."""
+        cte = f"""WITH matched AS (
+            SELECT *, CASE WHEN comparison_group_id IS NOT NULL AND comparison_group_id <> ''
+                THEN 'g:' || comparison_group_id ELSE 'e:' || id END AS display_key
+            FROM generations WHERE {clause}
+        ), groups AS (
+            SELECT display_key, MAX(created_at) AS latest FROM matched GROUP BY display_key
+        ), ordered AS (
+            SELECT display_key, row_number() OVER (ORDER BY latest {direction}, display_key {direction}) AS position
+            FROM groups
+        ) """
+        total = con.execute(cte + "SELECT COUNT(*) FROM groups", values).fetchone()[0]
+        offset = min(query.offset // query.limit * query.limit,
+                     ((total - 1) // query.limit * query.limit) if total else 0)
+        if select_id:
+            target = con.execute(cte + """SELECT o.position FROM ordered o JOIN matched m
+                ON o.display_key=m.display_key WHERE m.id=?""", [*values, select_id]).fetchone()
+            if target:
+                offset = (target[0] - 1) // query.limit * query.limit
+        rows = con.execute(cte + """SELECT m.* FROM ordered o JOIN matched m
+            ON o.display_key=m.display_key WHERE o.position>? AND o.position<=?
+            ORDER BY o.position, m.comparison_index, m.created_at, m.id""",
+            [*values, offset, offset + query.limit]).fetchall()
         return HistoryPage(query, tuple(self._read_row(row) for row in rows), total, offset)
 
     def set_flags(self, ids, *, favorite=None, archived=None):

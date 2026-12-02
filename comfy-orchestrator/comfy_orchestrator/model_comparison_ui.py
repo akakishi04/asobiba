@@ -5,7 +5,7 @@ import copy
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from .comparison import ComparisonWindow, Image, ImageOps, ImageTk
+from .image_viewport import ImageViewport
 from .model_comparison import POLICIES, MAX_MODELS, STRATEGIES
 from .parameters import OrchestratorError
 from .prompt_viewer import show_image_prompt_formats
@@ -17,14 +17,11 @@ STATUS = {"pending": "未生成", "running": "生成中", "completed": "完了",
           "generating": "生成中"}
 
 
-class ModelComparisonWindow(tk.Toplevel):
+class ModelComparisonView(ttk.Frame):
     def __init__(self, parent, store, choices, *, width, height, seed, steps, cfg,
                  on_start, on_cancel, on_adjust, on_open, on_close, camera=None,
                  on_restore=None, on_replay=None):
         super().__init__(parent)
-        self.title("画像モデル比較 | Asobiba")
-        self.geometry("1200x850")
-        self.minsize(780, 580)
         self.store = store
         self.camera = camera_spec.normalize(camera)
         self.on_start, self.on_cancel = on_start, on_cancel
@@ -36,9 +33,13 @@ class ModelComparisonWindow(tk.Toplevel):
         self.busy = False
         self.own_task = False
         self.manifest = None
-        self.photos = {}
         self._render_key = None
         self._result_widgets = []
+        self._viewports = []
+        self._syncing_zoom = False
+        self._image_mode = False
+        self._comparison_paths = ()
+        self.sync_zoom = tk.BooleanVar(master=self, value=True)
         self.width_var = tk.StringVar(master=self, value=str(width))
         self.height_var = tk.StringVar(master=self, value=str(height))
         self.seed_var = tk.StringVar(master=self, value=str(seed))
@@ -50,9 +51,8 @@ class ModelComparisonWindow(tk.Toplevel):
         self.status = tk.StringVar(master=self, value="比較対象を2～4件選択")
         self.summary = tk.StringVar(master=self)
         self.groups = {}
-        self.protocol("WM_DELETE_WINDOW", self._close)
-
-        outer = ttk.Frame(self, padding=10)
+        outer = ttk.Frame(self, padding=6)
+        self.outer = outer
         outer.pack(fill="both", expand=True)
         bar = ttk.Frame(outer)
         bar.pack(fill="x", pady=(0, 6))
@@ -67,15 +67,21 @@ class ModelComparisonWindow(tk.Toplevel):
         self.restore_button.pack(side="left", padx=(6, 0))
         self.replay_button = ttk.Button(bar, text="保存プロンプトで再生成", command=self._replay)
         self.replay_button.pack(side="left", padx=(6, 0))
-        self.close_button = ttk.Button(bar, text="閉じる", command=self._close)
+        self.close_button = ttk.Button(bar, text="戻る", command=self._close)
         self.close_button.pack(side="right", padx=(6, 0))
 
         split = ttk.Panedwindow(outer, orient="horizontal")
         split.pack(fill="both", expand=True)
         controls = ttk.Frame(split, padding=(0, 0, 6, 0))
         results = ttk.Frame(split)
+        self.split, self.controls, self.results = split, controls, results
         split.add(controls, weight=1)
         split.add(results, weight=4)
+        self.controls_visible = True
+        self.controls_button = ttk.Button(bar, text="条件を隠す", command=self.toggle_controls)
+        self.controls_button.pack(side="right", padx=(6, 0))
+        self.mode_button = ttk.Button(bar, text="モデル比較", command=self.show_model_mode)
+        self.mode_button.pack(side="right", padx=(6, 0))
 
         ttk.Label(controls, text="比較モデル (2～4件)").pack(anchor="w")
         holder = ttk.Frame(controls)
@@ -115,6 +121,15 @@ class ModelComparisonWindow(tk.Toplevel):
         self.cancel_button = ttk.Button(controls, text="中止", command=on_cancel, state="disabled")
         self.cancel_button.pack(fill="x", pady=(5, 0))
         ttk.Label(results, textvariable=self.summary, wraplength=780, justify="left").pack(fill="x", pady=(0, 6))
+        toolbar = ttk.Frame(results)
+        toolbar.pack(fill="x", pady=(0, 4))
+        ttk.Button(toolbar, text="−", width=3, command=lambda: self._zoom_all(-1)).pack(side="left")
+        ttk.Button(toolbar, text="+", width=3, command=lambda: self._zoom_all(1)).pack(side="left", padx=3)
+        ttk.Button(toolbar, text="全体", command=self._fit_all).pack(side="left", padx=3)
+        ttk.Button(toolbar, text="等倍", command=lambda: self._set_all_zoom(1)).pack(side="left", padx=3)
+        self.zoom_label = ttk.Label(toolbar, text="全体")
+        self.zoom_label.pack(side="left", padx=5)
+        ttk.Checkbutton(toolbar, text="倍率連動", variable=self.sync_zoom).pack(side="right")
         self.result_frame = ttk.Frame(results)
         self.result_frame.pack(fill="both", expand=True)
         ttk.Label(outer, textvariable=self.status, wraplength=1060, justify="left").pack(fill="x", pady=(8, 0))
@@ -142,13 +157,15 @@ class ModelComparisonWindow(tk.Toplevel):
         state = "disabled" if self.busy else "normal"
         self.models.configure(state=state)
         self.start_button.configure(state=state if len(self.choices) >= 2 else "disabled")
-        self.close_button.configure(state="disabled" if self.own_task else "normal")
+        self.close_button.configure(state="normal")
         self.cancel_button.configure(state="normal" if self.busy and self.own_task else "disabled")
-        self.group_box.configure(state="disabled" if self.busy else "readonly")
-        self.reload_button.configure(state=state)
-        self.restore_button.configure(state="normal" if not self.busy and self.manifest is not None
+        self.group_box.configure(state="disabled" if self.busy or self._image_mode else "readonly")
+        self.reload_button.configure(state=state if not self._image_mode else "disabled")
+        self.mode_button.configure(state="normal" if self._image_mode else "disabled")
+        self.controls_button.configure(state="normal" if not self._image_mode else "disabled")
+        self.restore_button.configure(state="normal" if not self.busy and not self._image_mode and self.manifest is not None
                                       and self.on_restore is not None else "disabled")
-        self.replay_button.configure(state="normal" if not self.busy and self.manifest is not None
+        self.replay_button.configure(state="normal" if not self.busy and not self._image_mode and self.manifest is not None
                                      and self.on_replay is not None and all(
                                          isinstance(t.get("parameters"), dict) for t in self.manifest["targets"])
                                      else "disabled")
@@ -160,6 +177,94 @@ class ModelComparisonWindow(tk.Toplevel):
             widget.configure(state="normal" if enabled else "disabled")
         for button, available in self._result_widgets:
             button.configure(state="normal" if available and not self.busy else "disabled")
+
+    def toggle_controls(self):
+        if not self._image_mode:
+            self._show_controls(not self.controls_visible)
+
+    def _show_controls(self, visible):
+        present = str(self.controls) in self.split.panes()
+        if visible and not present:
+            self.split.insert(0, self.controls, weight=1)
+        elif not visible and present:
+            self.split.forget(self.controls)
+        self.controls_visible = visible
+        self.controls_button.configure(text="条件を隠す" if visible else "条件を表示")
+
+    def _fit_all(self):
+        for view in self._viewports:
+            view.fit(notify=False)
+        self.zoom_label.configure(text="全体")
+
+    def _set_all_zoom(self, scale):
+        for view in self._viewports:
+            view.set_zoom(scale, notify=False)
+        first = next((v for v in self._viewports if v.path is not None), None)
+        if first is not None:
+            self.zoom_label.configure(text=f"{first.scale:.0%}")
+
+    def _zoom_all(self, direction):
+        first = next((view for view in self._viewports if view.path is not None), None)
+        if first is not None:
+            first.step(direction)
+            self._set_all_zoom(first.scale)
+
+    def _viewport_zoom(self, source, mode, scale):
+        self.zoom_label.configure(text="全体" if mode == "fit" else f"{scale:.0%}")
+        if not self.sync_zoom.get():
+            return
+        for view in self._viewports:
+            if view is not source:
+                if mode == "fit":
+                    view.fit(notify=False)
+                else:
+                    view.set_zoom(scale, notify=False)
+
+    def _clear_results(self):
+        for widget in self.result_frame.winfo_children():
+            widget.destroy()
+        self._result_widgets = []
+        self._viewports = []
+        self.zoom_label.configure(text="全体")
+
+    def show_images(self, left, right, a="画像 A", b="画像 B"):
+        # This mode reuses the same tab; returning restores the current
+        # model-comparison group and form rather than opening a new window.
+        if not self._image_mode:
+            self._previous_controls = self.controls_visible
+        self._image_mode = True
+        self._render_key = None
+        self._show_controls(False)
+        self._comparison_paths = ((left, a), (right, b))
+        self._clear_results()
+        self.summary.set("画像比較")
+        self.status.set("")
+        self.result_frame.rowconfigure(0, weight=1)
+        self.result_frame.rowconfigure(1, weight=0)
+        for index, (path, title) in enumerate(self._comparison_paths):
+            self.result_frame.columnconfigure(index, weight=1, uniform="models")
+            card = ttk.LabelFrame(self.result_frame, text=title, padding=3)
+            card.grid(row=0, column=index, sticky="nsew", padx=3, pady=3)
+            view = ImageViewport(card, height=140, controls=False, on_zoom=self._viewport_zoom)
+            view.pack(fill="both", expand=True)
+            view.set_source(path)
+            self._viewports.append(view)
+        self._sync_state()
+
+    def show_model_mode(self):
+        if not self._image_mode:
+            return
+        self._image_mode = False
+        self._comparison_paths = ()
+        self._clear_results()
+        self._show_controls(getattr(self, "_previous_controls", True))
+        self._render_key = None
+        if self.manifest:
+            self.show_manifest(self.manifest, active=self.own_task)
+        else:
+            self.summary.set("")
+            self.status.set("比較対象を2～4件選択")
+        self._sync_state()
 
     def set_busy(self, busy, *, own_task=False):
         self.busy, self.own_task = busy, own_task
@@ -264,29 +369,20 @@ class ModelComparisonWindow(tk.Toplevel):
 
     def open_group(self, group_id):
         try:
+            self.show_model_mode()
             self.show_manifest(self.store.resolved(self.store.read(group_id)), active=False)
             self.refresh_groups()
         except (OSError, ValueError, OrchestratorError) as exc:
             messagebox.showwarning("比較履歴", str(exc), parent=self)
 
-    def _thumbnail(self, path, max_size):
-        try:
-            if Image is not None:
-                with Image.open(path) as opened:
-                    if opened.width * opened.height > 80_000_000:
-                        raise ValueError("image too large")
-                    image = ImageOps.exif_transpose(opened).convert("RGB")
-                    image.thumbnail(max_size, Image.Resampling.LANCZOS)
-                    return ImageTk.PhotoImage(image, master=self)
-            photo = tk.PhotoImage(master=self, file=str(path))
-            scale = max(1, (photo.width() + max_size[0] - 1) // max_size[0],
-                        (photo.height() + max_size[1] - 1) // max_size[1])
-            return photo.subsample(scale, scale)
-        except (OSError, ValueError, tk.TclError):
-            return None
-
     def show_manifest(self, manifest, *, active):
         self.manifest = manifest
+        if self._image_mode and not active:
+            return
+        if self._image_mode:
+            self._image_mode = False
+            self._show_controls(getattr(self, "_previous_controls", True))
+            self._render_key = None
         targets = manifest["targets"]
         count = sum(t.get("status") == "completed" for t in targets)
         status = manifest.get("status", "pending")
@@ -309,12 +405,7 @@ class ModelComparisonWindow(tk.Toplevel):
         if key == self._render_key:
             return
         self._render_key = key
-        for widget in self.result_frame.winfo_children():
-            widget.destroy()
-        self._result_widgets = []
-        previous_photos = self.photos
-        self.photos = {}
-        max_size = (410, 490 if len(targets) == 2 else 235)
+        self._clear_results()
         for col in (0, 1):
             self.result_frame.columnconfigure(col, weight=1, uniform="models")
         for row in range(2):
@@ -333,13 +424,12 @@ class ModelComparisonWindow(tk.Toplevel):
             buttons = ttk.Frame(footer)
             buttons.pack(fill="x")
             path = outputs[0] if outputs else None
-            photo_key = (path, max_size)
-            photo = previous_photos.get(photo_key) if path else None
-            if path and photo is None:
-                photo = self._thumbnail(path, max_size)
-            self.photos[photo_key] = photo
-            ttk.Label(card, image=photo if photo else "", text="" if photo else
-                      ("プレビュー非対応" if path else state), anchor="center").pack(fill="both", expand=True)
+            view = ImageViewport(card, height=120, controls=False, on_zoom=self._viewport_zoom,
+                                 placeholder=state)
+            view.pack(fill="both", expand=True)
+            if path:
+                view.set_source(path)
+            self._viewports.append(view)
             prompt = ttk.Button(buttons, text="プロンプト", command=lambda t=target: show_image_prompt_formats(
                 self, t["parameters"], t["workflow_id"]))
             prompt.pack(side="left", padx=(0, 4))
@@ -352,11 +442,14 @@ class ModelComparisonWindow(tk.Toplevel):
                 button = ttk.Button(buttons, text="開く", command=lambda p=path: self.on_open(p))
                 button.pack(side="left", padx=(0, 4))
                 self._result_widgets.append((button, True))
-                other = next(((j, p) for j, p in complete if j != i), None)
-                if other is not None:
-                    j, other_path = other
-                    button = ttk.Button(buttons, text="拡大比較", command=lambda p=path, q=other_path,
-                        a=target["label"], b=targets[j]["label"]: self._compare(p, q, a, b))
+                others = [(targets[j]["label"], p) for j, p in complete if j != i]
+                if others:
+                    button = ttk.Menubutton(buttons, text="2枚比較")
+                    menu = tk.Menu(button, tearoff=False)
+                    for other_title, other_path in others:
+                        menu.add_command(label=other_title, command=lambda p=path, q=other_path,
+                            a=target["label"], b=other_title: self.show_images(p, q, a, b))
+                    button.configure(menu=menu)
                     button.pack(side="left", padx=(0, 4))
                     self._result_widgets.append((button, True))
                 if target.get("history_id"):
@@ -365,12 +458,5 @@ class ModelComparisonWindow(tk.Toplevel):
                     self._result_widgets.append((button, True))
         self._sync_state()
 
-    def _compare(self, left, right, a, b):
-        try:
-            ComparisonWindow(self, left, right, a, b)
-        except (ValueError, OSError, tk.TclError) as exc:
-            messagebox.showwarning("画像比較", str(exc), parent=self)
-
     def _close(self):
-        if not self.own_task:
-            self.on_close()
+        self.on_close()

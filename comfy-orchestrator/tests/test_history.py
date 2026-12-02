@@ -285,14 +285,28 @@ class HistoryGuiActionsTests(unittest.TestCase):
                 request_text="test", parameters={"positive_prompt": "girl", "seed": 2},
                 images=[out], reference_image=original,
             )
-            class FakeApp:
-                root = object()
-                def _selected_history(self):
-                    return [entry]
-            with patch.object(gui, "ComparisonWindow") as compare:
-                gui.Application._compare_selected_history(FakeApp())
-            args = compare.call_args.args
-            self.assertEqual(args[1:3], (entry.reference_image, entry.first_image))
+            from types import SimpleNamespace
+            from unittest.mock import Mock
+            compare = Mock()
+            app = SimpleNamespace(
+                history_panel=SimpleNamespace(selected_comparison_group=lambda: None),
+                _selected_history=lambda: [entry], _show_image_comparison=compare,
+            )
+            gui.Application._compare_selected_history(app)
+            self.assertEqual(compare.call_args.args[:2], (entry.reference_image, entry.first_image))
+
+    def test_comparison_group_routes_to_single_comparison_tab(self):
+        from comfy_orchestrator import gui
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        group_id = "a" * 32
+        open_group = Mock()
+        app = SimpleNamespace(
+            history_panel=SimpleNamespace(selected_comparison_group=lambda: group_id),
+            _open_model_comparison=open_group,
+        )
+        gui.Application._compare_selected_history(app)
+        open_group.assert_called_once_with(group_id=group_id)
 
 
 
@@ -306,6 +320,14 @@ class ComparisonHelpersTests(unittest.TestCase):
     def test_fit_ratio(self):
         self.assertEqual(comparison.fit_zoom(1000, 1000, 520, 600), 0.5)
         self.assertEqual(comparison.fit_zoom(400, 400, 1000, 900), 1.0)
+
+    def test_viewport_fit_pan_and_pointer_anchor(self):
+        from comfy_orchestrator.image_viewport import fit_scale, clamp_origin, anchored_origin
+        self.assertEqual(fit_scale((1920,1080),(960,540)), 0.5)
+        self.assertEqual(fit_scale((100,100),(300,400)), 1.0)
+        self.assertEqual(clamp_origin((-500,200),(800,200),(400,400),1), (-400,100))
+        self.assertEqual(anchored_origin((0,0),(100,200),1,2),(-100,-200))
+        self.assertEqual(clamp_origin((-100,-200),(1000,1000),(400,400),2),(-100,-200))
 
 
 if __name__ == "__main__":
