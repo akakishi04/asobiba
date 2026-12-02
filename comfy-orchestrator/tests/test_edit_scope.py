@@ -27,11 +27,14 @@ GRAPH = {
 }
 SCOPE = {
     "direct_changes":[{"id":"d1","operation":"modify","target_id":"e1","anchor_id":"",
+                       "new_entity":"","impact":"local",
                        "description":"表情を笑顔に","instruction":"Make the physical person smile"}],
     "linked_changes":[{"direct_id":"d1","target_id":"e3","description":"鏡像も笑顔に",
                        "reason":"同じ人物の反射","instruction":"Make the reflected face smile consistently"}],
-    "preserve":["衣装","髪型","背景"],
-    "preserve_instruction":"Preserve the clothes, hairstyle and background.",
+    "relation_changes":[],
+    "preserve":[{"target_id":"e1","aspect":"clothing","description":"衣装"},
+                {"target_id":"e1","aspect":"hair","description":"髪型"},
+                {"target_id":"","aspect":"background","description":"背景"}],
     "uncertainties":[], "negative_prompt":"",
 }
 
@@ -47,7 +50,8 @@ class EditScopeTests(unittest.TestCase):
         self.assertIn("the same person's reflected face inside the mirror", text)
         self.assertIn("left side", text)
         self.assertIn("Make the reflected face smile consistently.", text)
-        self.assertIn("Preserve the clothes, hairstyle and background.", text)
+        self.assertIn("Keep the clothing of the person outside the mirror", text)
+        self.assertIn("Retain the original background setting and layout", text)
         self.assertNotIn("the shelf", text)
         self.assertNotIn("e3", text)
         self.assertEqual(es.report_fields(scope)["change"], ["表情を笑顔に","鏡像も笑顔に"])
@@ -59,23 +63,111 @@ class EditScopeTests(unittest.TestCase):
         scope["direct_changes"][0].update(target_id="e3", description="鏡像だけ笑顔に",
                                           instruction="Make only the reflected face smile.")
         scope["linked_changes"]=[]
-        scope["preserve_instruction"]="Keep the physical person's expression unchanged."
+        scope["preserve"].append({"target_id":"e1","aspect":"expression","description":"実像の表情を維持"})
         text=es.compile_positive(es.validate_scope(scope,GRAPH),GRAPH)
         self.assertIn("the same person's reflected face",text)
         self.assertIn("only the reflected face",text)
         self.assertNotIn("Target: the person outside the mirror",text)
-        self.assertIn("Keep the physical person's expression unchanged.",text)
+        self.assertIn("Keep the facial expression of the person outside the mirror",text)
 
-    def test_addition_anchors_to_observed_physical_subject_without_inventing_reflection(self):
+    def addition(self):
         scope=copy.deepcopy(SCOPE)
         scope["direct_changes"][0].update(operation="add", target_id="",anchor_id="e1",
+                                          new_entity="the newly added man",impact="spatial",
                                           description="人物の背後に男性を追加",
-                                          instruction="Add a man behind the physical person in the room, with his face hidden. Show a corresponding reflection only if visible from this viewpoint.")
+                                          instruction="Add a man behind the physical person in the room, with his face hidden.")
         scope["linked_changes"]=[]
+        scope["relation_changes"]=[
+            {"direct_id":"d1","from_id":"d1","to_id":"e1","kind":"behind",
+             "frame":"subject","after":"present","reason":"実像の向きに対する背後"},
+            {"direct_id":"d1","from_id":"d1","to_id":"e2","kind":"reflected_in",
+             "frame":"surface","after":"conditional","reason":"視点と遮蔽に応じた反射"},
+        ]
+        scope["preserve"].append({"target_id":"e2","aspect":"surface_structure","description":"鏡の枠と形状"})
+        return scope
+
+    def test_addition_compiles_subject_relative_placement_and_conditional_reflection(self):
+        scope=self.addition()
         text=es.compile_positive(es.validate_scope(scope,GRAPH),GRAPH)
         self.assertIn("Spatial reference: the person outside the mirror",text)
-        self.assertIn("only if visible",text)
+        self.assertIn("the newly added man is physically behind",text)
+        self.assertIn("own facing direction",text)
+        self.assertIn("not between that subject and what they face",text)
+        self.assertIn("Update the reflected contents of the mirror",text)
+        self.assertIn("only where visible from the existing viewpoint",text)
+        self.assertIn("not its reflected contents",text)
         self.assertNotIn("Related target:",text)
+        self.assertEqual(es.relation_before(scope["relation_changes"][1],scope,GRAPH),"new")
+
+    def test_spatial_addition_requires_placement_and_reflection_assessment(self):
+        for index in (0,1):
+            scope=self.addition()
+            del scope["relation_changes"][index]
+            with self.assertRaises(OrchestratorError):
+                es.validate_scope(scope,GRAPH)
+        scope=self.addition()
+        scope["relation_changes"][1]["after"]="unchanged"
+        with self.assertRaisesRegex(OrchestratorError,"新規追加の反射"):
+            es.validate_scope(scope,GRAPH)
+        scope=self.addition()
+        scope["relation_changes"].append(dict(scope["relation_changes"][0],kind="in_front_of"))
+        with self.assertRaisesRegex(OrchestratorError,"相反する"):
+            es.validate_scope(scope,GRAPH)
+
+    def test_reflection_contents_cannot_be_frozen_during_required_change(self):
+        for target in ("","e2","e3"):
+            scope=self.addition()
+            scope["preserve"].append({"target_id":target,"aspect":"reflection_contents","description":"鏡像維持"})
+            with self.assertRaisesRegex(OrchestratorError,"反射/影"):
+                es.validate_scope(scope,GRAPH)
+        scope=copy.deepcopy(SCOPE)
+        scope["preserve"].append({"target_id":"e2","aspect":"reflection_contents","description":"反射維持"})
+        with self.assertRaisesRegex(OrchestratorError,"鏡像の内容"):
+            es.validate_scope(scope,GRAPH)
+
+    def test_explicit_depiction_only_addition_and_camera_relative_depth(self):
+        scope=self.addition()
+        scope["direct_changes"][0].update(impact="local",anchor_id="e2",
+                                         instruction="Add a man only inside the mirror.")
+        scope["relation_changes"]=[{"direct_id":"d1","from_id":"d1","to_id":"e2",
+                                    "kind":"inside","frame":"surface","after":"present","reason":"鏡の中だけ"}]
+        text=es.compile_positive(es.validate_scope(scope,GRAPH),GRAPH)
+        self.assertIn("the newly added man is inside the mirror",text)
+        self.assertNotIn("Update the reflected contents",text)
+        scope=self.addition()
+        scope["relation_changes"][0]["frame"]="camera"
+        text=es.compile_positive(es.validate_scope(scope,GRAPH),GRAPH)
+        self.assertIn("farther from the camera",text)
+        self.assertNotIn("own facing direction",text)
+
+    def test_before_after_uses_known_reflector_and_observed_source_link(self):
+        graph=copy.deepcopy(GRAPH)
+        graph["entities"][1]["kind"]="reflective_surface"
+        self.assertEqual(es.reflective_surfaces(es.validate_observation(graph)),{"e2"})
+        scope=copy.deepcopy(SCOPE)
+        scope["direct_changes"][0].update(impact="spatial",instruction="Move the physical person.")
+        scope["linked_changes"]=[]
+        relation={"direct_id":"d1","from_id":"e1","to_id":"e2","kind":"reflected_in",
+                  "frame":"surface","after":"conditional","reason":"移動後の反射"}
+        scope["relation_changes"]=[relation]
+        self.assertEqual(es.relation_before(relation,scope,graph),"observed")
+        self.assertEqual(es.validate_scope(scope,graph),scope)
+        graph["relations"]=[]
+        self.assertEqual(es.reflective_surfaces(graph),{"e2"})
+        self.assertEqual(es.relation_before(relation,scope,graph),"unknown")
+
+    def test_removal_updates_existing_derived_content_without_preserving_removed_object(self):
+        scope=copy.deepcopy(SCOPE)
+        scope["direct_changes"][0].update(operation="remove",impact="spatial",instruction="Remove the physical person.")
+        scope["linked_changes"]=[]
+        scope["preserve"]=[]
+        scope["relation_changes"]=[{"direct_id":"d1","from_id":"e1","to_id":"e2","kind":"reflected_in",
+                                    "frame":"surface","after":"absent","reason":"実体の削除に合わせて反射も削除"}]
+        text=es.compile_positive(es.validate_scope(scope,GRAPH),GRAPH)
+        self.assertIn("Do not show a reflection of the person outside the mirror",text)
+        scope["preserve"].append({"target_id":"e1","aspect":"clothing","description":"削除対象の衣装"})
+        with self.assertRaises(OrchestratorError):
+            es.validate_scope(scope,GRAPH)
 
     def test_invalid_graph_and_scope_are_rejected_without_creating_targets(self):
         for alter in (
@@ -105,6 +197,8 @@ class EditScopeTests(unittest.TestCase):
         scope=copy.deepcopy(SCOPE)
         scope["direct_changes"][0].update(target_id="",instruction="Make the intended subject smile.")
         scope["linked_changes"]=[]
+        for row in scope["preserve"]:
+            row["target_id"]=""
         self.assertEqual(es.validate_scope(scope,None),scope)
 
     def test_observation_cache_uses_content_model_and_endpoint_not_path(self):

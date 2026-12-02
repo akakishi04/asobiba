@@ -456,9 +456,9 @@ class ApplicationSmokeTests(unittest.TestCase):
                     def native_reply(client, instance, system, payload, schema, name, validate, *args, **kwargs):
                         self.assertEqual(name, "image_adjust_native_edit")
                         return validate({"direct_changes": [{"id":"d1", "operation":"modify",
-                                         "target_id":"", "anchor_id":"", "description":"背景を夜に",
+                                         "target_id":"", "anchor_id":"", "new_entity":"", "impact":"local", "description":"背景を夜に",
                                          "instruction":"Change the background to night."}],
-                                         "linked_changes":[], "preserve":[], "preserve_instruction":"",
+                                         "linked_changes":[], "relation_changes":[], "preserve":[],
                                          "uncertainties":[], "negative_prompt":""})
                     def native_prepared(controller, request, workflow, params, **kwargs):
                         self.assertEqual(request, "背景を夜に")

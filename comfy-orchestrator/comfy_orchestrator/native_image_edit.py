@@ -55,7 +55,7 @@ def plan(draft, instruction, *, visual=False, on_observation=None):
                       source_name=draft.base_name, observation=observation, denoise=None,
                       prompt_changed=any(pair[key] != draft.parameters.get(key) for key in image_prompts.FIELDS),
                       format_changes={}, edit_scope=scope,
-                      observation_cache_hit=cache_hit)
+                      observation_cache_hit=cache_hit, spatial_plan_version=edit_scope.VERSION)
         return {**draft.parameters, **pair}, report
 
     def run(client, instance):
@@ -67,7 +67,7 @@ def plan(draft, instruction, *, visual=False, on_observation=None):
             payload["visual_observation"] = observation
             if on_observation is not None:
                 on_observation(observation)
-        draft.controller.note("画像調整: 直接変更・連動変更・維持範囲を整理し、編集命令を作成")
+        draft.controller.note("画像調整: 直接変更・連動変更・編集前後の空間関係・維持範囲を整理し、編集命令を作成")
         return request_validated(
             client, instance, POLICY,
             structured_format.serialize(payload, draft.controller.config.get("llm", {})),

@@ -200,6 +200,27 @@ def report_text(report):
             lines.append("    理由: " + row["reason"])
         if not scope["linked_changes"]:
             lines.append("  なし")
+        if scope.get("relation_changes"):
+            changes = {row["id"]: row for row in scope["direct_changes"]}
+
+            def endpoint(key):
+                if key in changes:
+                    row = changes[key]
+                    if row["target_id"]:
+                        return target(row["target_id"])
+                    return row["description"] + "（" + key + "）"
+                return target(key)
+
+            lines.extend(("", "編集前後の空間関係（計画・未生成）"))
+            for row in scope["relation_changes"]:
+                relation = edit_scope.POST_JA[row["kind"]]
+                before = edit_scope.BEFORE_JA[edit_scope.relation_before(
+                    row, scope, report.get("observation"))]
+                after = edit_scope.AFTER_JA[row["after"]]
+                lines.append(f"  ・{endpoint(row['from_id'])} → {endpoint(row['to_id'])}")
+                lines.append(f"    関係: {relation} / 基準: {edit_scope.FRAME_JA[row['frame']]}")
+                lines.append(f"    編集前: {before} → 編集後: {after}")
+                lines.append("    理由: " + row["reason"])
         if scope["uncertainties"]:
             lines.append("編集範囲の不明点")
             lines.extend("  ・" + item for item in scope["uncertainties"])

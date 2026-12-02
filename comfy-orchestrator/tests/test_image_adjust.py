@@ -684,13 +684,14 @@ class ImageAdjustmentTests(unittest.TestCase):
         request = "背景を夜に変えて"
         reply = {"direct_changes": [{"id": "d1", "operation": "modify",
                                      "target_id": "", "anchor_id": "",
+                                     "new_entity": "", "impact": "local",
                                      "description": "背景を夜に",
                                      "instruction": "Change the background to nighttime."}],
-                 "linked_changes": [], "preserve": ["対象を維持"],
-                 "preserve_instruction": "Preserve the subject.",
+                 "linked_changes": [], "relation_changes": [],
+                 "preserve": [{"target_id": "", "aspect": "identity", "description": "対象を維持"}],
                  "uncertainties": [], "negative_prompt": ""}
         positive = ("Edit <image1> as follows. Change the background to nighttime. "
-                    "Preserve the subject. Keep all other content unchanged.")
+                    "Retain the original identity where unaffected by the requested changes. Keep all other content unchanged.")
         observation = {**{key: "観察" for key in adjustment_planner.OBSERVATION_FIELDS},
                        "entities": [{"id": "e1", "kind": "subject", "description": "木",
                                      "locator": "the tree", "region": "center"}],
@@ -808,8 +809,9 @@ class ImageAdjustmentTests(unittest.TestCase):
         draft.switch_adjustment_route("native")
         before = AdjustmentState.capture(draft)
         valid = {"direct_changes": [{"id":"d1", "operation":"modify", "target_id":"",
-                  "anchor_id":"", "description":"木を青く", "instruction":"Make the tree blue."}],
-                  "linked_changes":[], "preserve":[], "preserve_instruction":"",
+                  "anchor_id":"", "new_entity":"", "impact":"local",
+                  "description":"木を青く", "instruction":"Make the tree blue."}],
+                  "linked_changes":[], "relation_changes":[], "preserve":[],
                   "uncertainties":[], "negative_prompt":""}
         wrong_source = copy.deepcopy(valid)
         wrong_source["direct_changes"][0]["instruction"] = "Change <image1> to match <image2>."
