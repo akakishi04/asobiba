@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from .input_snapshot import copy_frozen_asset
 from .adjustment_history import AdjustmentHistory, AdjustmentState
-from .adjustment_diagnostics import AdjustmentDiagnostics, image_identity
+from .adjustment_diagnostics import AdjustmentDiagnostics, InstructionDraftStore, image_identity
 from .jobs import JobCancellationRequested
 from . import image_prompts, camera_spec, image_loras, native_image_edit, edit_scope
 from .model_profiles import (ANIMA_ID, ANIMA_BASE, QWEN_ID, WAI_ID, QWEN_FAST_ID, NETA_ID, NETA_LABEL, QWEN21_ID, QWEN21_EDIT_ID, QWEN21_IDS,
@@ -161,10 +161,16 @@ class ImageAdjustDraft(SinglePromptDraft):
             data = getattr(getattr(controller, "history_store", None), "data", None)
             draft.diagnostics = (AdjustmentDiagnostics(data, draft.group_id, entry.id)
                                  if isinstance(data, Path) else None)
+            draft.instruction_store = InstructionDraftStore(data) if isinstance(data, Path) else None
             return draft
         except BaseException:
             temporary.cleanup()
             raise
+
+    def instruction_baseline(self):
+        baseline = image_identity(self.base_image)
+        baseline["name"] = self.base_name
+        return baseline
 
     def _diagnostic_start(self, operation, **fields):
         if self.diagnostics is None:

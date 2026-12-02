@@ -55,6 +55,37 @@ class ImageAdjustmentTests(unittest.TestCase):
         folder = self.store.data / "image_adjustments" / draft.group_id
         return [json.loads(path.read_text(encoding="utf-8")) for path in folder.glob("*.json")]
 
+    def test_instruction_draft_survives_reopen_and_is_scoped_to_exact_image(self):
+        entry = self.entry()
+        first = self.draft(entry)
+        baseline = first.instruction_baseline()
+        first.instruction_store.save(baseline, "  修正指示\nもう一行  ")
+        first.close()
+        reopened = self.draft(entry)
+        self.assertEqual(reopened.instruction_store.load(reopened.instruction_baseline()),
+                         "  修正指示\nもう一行  ")
+        other = dict(baseline, name=self.other.name)
+        self.assertEqual(reopened.instruction_store.load(other), "")
+        other = dict(baseline, sha256="0" * 64)
+        self.assertEqual(reopened.instruction_store.load(other), "")
+        reopened.instruction_store.save(baseline, "")
+        self.assertEqual(reopened.instruction_store.load(baseline), "")
+
+    def test_instruction_draft_recovers_previous_failed_diagnostic_only_for_same_baseline(self):
+        entry = self.entry()
+        first = self.draft(entry)
+        with patch.object(image_prompts, "rewrite_adjustment",
+                          side_effect=core.OrchestratorError("bad rewrite")):
+            with self.assertRaises(core.OrchestratorError):
+                first.apply_adjustment("復元する指示")
+        first.close()
+        reopened = self.draft(entry)
+        baseline = reopened.instruction_baseline()
+        self.assertEqual(reopened.instruction_store.load(baseline), "復元する指示")
+        self.assertEqual(reopened.instruction_store.load(dict(baseline, sha256="0" * 64)), "")
+        reopened.instruction_store.save(baseline, "")
+        self.assertEqual(reopened.instruction_store.load(baseline), "")
+
     def test_diagnostic_plan_and_generation_survive_window_close(self):
         draft = self.draft()
         observation = {key: "観察" for key in adjustment_planner.OBSERVATION_FIELDS}

@@ -152,6 +152,11 @@ class ImageAdjustWindow(tk.Toplevel):
                                                      undo=True, font=("Meiryo UI", 11))
         self.instruction.pack(fill="x", pady=(0, 4))
         install_native_ime_font(self.instruction)
+        self._instruction_source = None
+        self._instruction_identity = None
+        self._instruction_saved = None
+        self._instruction_save_job = None
+        self.instruction.bind("<<Modified>>", self._instruction_modified, add="+")
         rewrite_row = ttk.Frame(controls)
         rewrite_row.pack(fill="x", pady=(0, 6))
         self.reasoning_box = None
@@ -386,7 +391,70 @@ class ImageAdjustWindow(tk.Toplevel):
             self._update_prompt_labels()
             self.status.set("直接編集により旧画角設定を解除しました")
 
+    def _instruction_modified(self, _event=None):
+        if not self.instruction.edit_modified():
+            return
+        self.instruction.edit_modified(False)
+        if self._instruction_save_job is not None:
+            self.after_cancel(self._instruction_save_job)
+        self._instruction_save_job = self.after(350, self.save_instruction)
+
+    def save_instruction(self):
+        """Flush the input against the identity it was loaded for, even on close."""
+        if self._instruction_save_job is not None:
+            self.after_cancel(self._instruction_save_job)
+            self._instruction_save_job = None
+        store = self.draft.instruction_store
+        if store is None or self._instruction_identity is None:
+            return
+        text = self.instruction.get("1.0", "end-1c")
+        if text == self._instruction_saved:
+            return
+        try:
+            store.save(self._instruction_identity, text)
+            self._instruction_saved = text
+        except (OSError, ValueError, TypeError) as exc:
+            self.draft.controller.note("画像調整: 修正指示の保存に失敗: " + str(exc))
+
+    def _sync_instruction_source(self):
+        source = (self.draft.base_image, self.draft.base_name)
+        if source == self._instruction_source:
+            return
+        self.save_instruction()
+        self._instruction_source = source
+        self._instruction_identity = None
+        self._instruction_saved = None
+        text = ""
+        store = self.draft.instruction_store
+        if store is not None:
+            try:
+                self._instruction_identity = self.draft.instruction_baseline()
+                text = store.load(self._instruction_identity)
+                # A legacy recovery may not have a pending-draft file yet.
+                # Flush once even if the user submits it without editing.
+            except (OSError, ValueError, TypeError) as exc:
+                self._instruction_saved = ""
+                self.draft.controller.note("画像調整: 修正指示の復元に失敗: " + str(exc))
+        state = str(self.instruction.cget("state"))
+        self.instruction.configure(state="normal")
+        self.instruction.delete("1.0", "end")
+        self.instruction.insert("1.0", text)
+        self.instruction.edit_reset()
+        self.instruction.edit_modified(False)
+        self.instruction.configure(state=state)
+
+    def clear_instruction(self):
+        """Consume a draft only on successful explicit apply or generation."""
+        state = str(self.instruction.cget("state"))
+        self.instruction.configure(state="normal")
+        self.instruction.delete("1.0", "end")
+        self.instruction.edit_reset()
+        self.instruction.edit_modified(False)
+        self.instruction.configure(state=state)
+        self.save_instruction()
+
     def reload(self, *, rebuild=False):
+        self._sync_instruction_source()
         if rebuild:
             self._build_settings()
         ja = self.draft.japanese(self.cache)
@@ -518,6 +586,8 @@ class ImageAdjustWindow(tk.Toplevel):
         if self.busy:
             return
         try:
+            # Persist before validation/LLM submission, even if the next step fails.
+            self.save_instruction()
             # Capture selection before reading the form, because _read updates
             # history selection. Restoring a revision is explicit.
             selected_revision = self.revision_list.curselection()
@@ -557,6 +627,7 @@ class ImageAdjustWindow(tk.Toplevel):
             elif operation == "adopt":
                 self.draft.adopt_result(self.selected_result())
                 self.draft.record_state("比較基準を変更")
+                self._sync_instruction_source()
                 self._sync_history()
                 self._show_images()
             elif operation == "i2i":
@@ -669,10 +740,10 @@ class ImageAdjustWindow(tk.Toplevel):
         self._preview("latest", path)
         self._result_controls()
 
-    def show_prompt_change(self, operation):
+    def show_prompt_change(self, operation, *, consume_instruction=True):
         if operation in ("regenerate", "edit"):
-            self.instruction.configure(state="normal")
-            self.instruction.delete("1.0", "end")
+            if consume_instruction:
+                self.clear_instruction()
             self._display_language = "英語"
         if operation in ("camera", "model", "route"):
             self._display_language = "英語"

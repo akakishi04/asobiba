@@ -2239,6 +2239,7 @@ class Application:
             draft.controller.config["llm"][structured_output.KEY] = structured_output.BY_LABEL[self.structured_output_format.get()]
         self._adjust_operation = operation
         self._adjust_edit_applied = False
+        self._adjust_generation_succeeded = False
         self._set_busy({"generate": "画像調整: 生成中", "model": "画像調整: モデル変更中",
                         "route": "画像調整: 方式変更中"}.get(operation, "画像調整: プロンプト編集中"))
         usage = {"action": "adjust_" + operation, "mode": "image",
@@ -2281,6 +2282,7 @@ class Application:
         if self.adjust_draft is None or self.adjust_window is None:
             return
         path, history_id = self.adjust_draft.accept_completed(completed)
+        self._adjust_generation_succeeded = True
         self.adjust_window.show_completed()
         self.status.set("画像調整完了" if history_id else "画像保存済み / 履歴未登録")
         self._log("画像調整完了: " + path.name)
@@ -2298,6 +2300,7 @@ class Application:
         window, self.adjust_window = self.adjust_window, None
         draft, self.adjust_draft = self.adjust_draft, None
         if window is not None:
+            window.save_instruction()
             window.destroy()
         if draft is not None:
             draft.close()
@@ -3463,11 +3466,13 @@ class Application:
         self.review.finish()
         adjustment_applied = (self._adjust_operation == "edit_generate" and
                               getattr(self, "_adjust_edit_applied", False))
+        generation_succeeded = getattr(self, "_adjust_generation_succeeded", False)
         self._adjust_operation = None
         self._adjust_edit_applied = False
+        self._adjust_generation_succeeded = False
         if getattr(self, "adjust_window", None) is not None:
             if adjustment_applied:
-                self.adjust_window.show_prompt_change("edit")
+                self.adjust_window.show_prompt_change("edit", consume_instruction=generation_succeeded)
             self.adjust_window.set_busy(False)
             self.adjust_window.set_models(tuple(self._image_choices.values()), getattr(self, "_registered_models", ()))
         if hasattr(self, "project_workspace"):
@@ -3530,6 +3535,8 @@ class Application:
             "実行中", "現在の操作の進捗表示は終了します。ComfyUI側の生成ジョブは停止しません。閉じますか？"
         ):
             return
+        if getattr(self, "adjust_window", None) is not None:
+            self.adjust_window.save_instruction()
         if not self.working:
             self._close_single_prompt()
             self._close_adjust()

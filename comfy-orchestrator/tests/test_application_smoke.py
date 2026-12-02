@@ -457,6 +457,13 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertFalse(window.vision.get())
                     self.assertEqual(window.strength_row.winfo_manager(), "")
                     self.assertEqual(str(window.formats_button.cget("state")), "disabled")
+                    window.instruction.insert("1.0", "失敗しても保持")
+                    window.save_instruction()
+                    window.show_prompt_change("edit", consume_instruction=False)
+                    self.assertEqual(window.instruction.get("1.0", "end-1c"), "失敗しても保持")
+                    self.assertEqual(app.adjust_draft.instruction_store.load(
+                        app.adjust_draft.instruction_baseline()), "失敗しても保持")
+                    window.clear_instruction()
                     window.instruction.insert("1.0", "背景を夜に")
                     def native_reply(client, instance, system, payload, schema, name, validate, *args, **kwargs):
                         self.assertEqual(name, "image_adjust_native_edit")
@@ -486,8 +493,25 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertIn("背景を夜に", window.report_view.get("1.0", "end-1c"))
                     self.assertIn("編集範囲（実行命令の構成）", window.report_view.get("1.0", "end-1c"))
                     self.assertEqual(window.instruction.get("1.0", "end-1c"), "")
+                    window.instruction.insert("1.0", "生成失敗後も保持")
+                    with patch.object(app.adjust_draft, "_session", side_effect=lambda action: action(None, None)), \
+                            patch("comfy_orchestrator.native_image_edit.request_validated", side_effect=native_reply), \
+                            patch.object(GenerationController, "generate_prepared",
+                                         side_effect=core.OrchestratorError("生成失敗")), \
+                            patch.object(gui.messagebox, "showerror"):
+                        window.run_edit_button.invoke()
+                        self.assertTrue(app.working)
+                        while True:
+                            kind, data = app.messages.get(timeout=5)
+                            app.event_router.dispatch(kind, data)
+                            if kind == "idle":
+                                break
+                    self.assertEqual(window.instruction.get("1.0", "end-1c"), "生成失敗後も保持")
+                    instruction_store = app.adjust_draft.instruction_store
+                    instruction_baseline = app.adjust_draft.instruction_baseline()
                     adjust_folder = Path(app.adjust_draft._temporary.name)
                     app._close_adjust()
+                    self.assertEqual(instruction_store.load(instruction_baseline), "生成失敗後も保持")
                     self.assertFalse(adjust_folder.exists())
                     self.assertTrue(derived.is_file())
                     self.assertFalse(callback_errors, callback_errors)
