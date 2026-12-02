@@ -157,6 +157,21 @@ class HistoryActions:
     adjust: Callable
 
 
+def history_sash_position(height, chrome, preferred=None):
+    """Reserve useful preview height before allocating extra history rows.
+
+    chrome is the measured non-image height (summary and zoom/transport bars).
+    At very small window sizes share the remaining space, rather than requiring
+    a minimum size that pushes actions below the screen.
+    """
+    space = max(0, int(height) - max(0, int(chrome)) - 8)
+    minimum_list = min(72, space // 3)
+    minimum_preview = min(220, max(0, space - minimum_list))
+    maximum_list = max(minimum_list, space - minimum_preview)
+    desired = min(160, int(height * 0.28)) if preferred is None else int(preferred)
+    return min(maximum_list, max(minimum_list, desired))
+
+
 class HistoryView(ttk.Frame):
     def __init__(self, master, actions: HistoryActions):
         super().__init__(master, padding=8)
@@ -178,10 +193,15 @@ class HistoryView(ttk.Frame):
         self._thumb_key = None
         self._thumb_photos = {}
         self._thumb_visible = False
+        self._history_layout_job = None
+        self._preferred_history_list_height = None
+        self._history_list_visible = True
         history_actions = ttk.Frame(self)
         history_actions.pack(side="bottom", fill="x", pady=(5, 0))
-        filter_bar = ttk.Frame(self)
-        filter_bar.pack(fill="x", pady=(0, 4))
+        self.history_filters = ttk.Frame(self)
+        self.history_filters.pack(fill="x")
+        filter_bar = ttk.Frame(self.history_filters)
+        filter_bar.pack(fill="x", pady=(0, 3))
         self.search_text = tk.StringVar(master=self, value="")
         ttk.Entry(filter_bar, textvariable=self.search_text, width=16).pack(side="left", fill="x", expand=True)
         self.kind_filter = tk.StringVar(master=self, value="すべて")
@@ -193,8 +213,8 @@ class HistoryView(ttk.Frame):
         self.thumbnail_mode = tk.BooleanVar(master=self, value=False)
         ttk.Checkbutton(filter_bar, text="サムネイル", variable=self.thumbnail_mode,
                         command=self._toggle_thumbnails).pack(side="left")
-        pages = ttk.Frame(self)
-        pages.pack(fill="x", pady=(0, 4))
+        pages = ttk.Frame(self.history_filters)
+        pages.pack(fill="x", pady=(0, 3))
         self.group_comparisons = tk.BooleanVar(master=self, value=True)
         ttk.Checkbutton(pages, text="比較をまとめる", variable=self.group_comparisons).pack(side="left", padx=(0, 4))
         self.archive_filter = tk.BooleanVar(master=self, value=False)
@@ -221,11 +241,18 @@ class HistoryView(ttk.Frame):
         content.pack(fill="both", expand=True)
         table_holder = ttk.Frame(content)
         history_meta = ttk.Frame(content)
-        content.add(table_holder, weight=1)
-        content.add(history_meta, weight=2)
+        self.history_split, self.history_table_holder = content, table_holder
+        self.history_meta = history_meta
+        # Only the preview pane grows by default. Reserve vertical space
+        # explicitly after Tk has measured the available area.
+        content.add(table_holder, weight=0)
+        content.add(history_meta, weight=1)
+        content.bind("<Configure>", self._schedule_history_layout, add="+")
+        content.bind("<Map>", self._schedule_history_layout, add="+")
+        content.bind("<ButtonRelease-1>", self._remember_history_sash, add="+")
         self.history_table = ttk.Treeview(
             table_holder, columns=history_columns, show="tree headings",
-            selectmode="extended", height=6,
+            selectmode="extended", height=3,
         )
         ttk.Style(self).configure("HistoryThumb.Treeview", rowheight=54)
         self.history_table.heading("#0", text="プロンプト")
@@ -248,47 +275,113 @@ class HistoryView(ttk.Frame):
         self.history_table.bind("<Double-1>", lambda e: self._double_click(e, actions))
 
         self.history_details = tk.StringVar(value="")
-        ttk.Label(
-            history_meta, textvariable=self.history_details,
-            wraplength=420, style="Muted.TLabel",
-        ).pack(anchor="w", fill="x", pady=(8, 5))
-        self.history_image = ImageViewport(history_meta, height=180, placeholder="履歴画像")
-        self.history_image.pack(fill="both", expand=True, pady=(0, 4))
-        self.history_video = VideoPreview(history_meta, height=180)
-        first_row = ttk.Frame(history_actions)
-        first_row.pack(fill="x", pady=(2, 4))
-        for col in range(4):
-            first_row.columnconfigure(col, weight=1)
-        self.history_open_button = ttk.Button(first_row, text="開く", command=actions.open_output, style="Compact.TButton")
-        self.history_open_button.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.history_request_button = ttk.Button(first_row, text="プロンプト復元",
-            command=actions.restore_request, state="disabled", style="Compact.TButton")
-        self.history_request_button.grid(row=0, column=1, sticky="ew", padx=(0, 4))
-        self.history_restore_button = ttk.Button(first_row, text="設定復元", command=actions.restore, style="Compact.TButton")
-        self.history_restore_button.grid(row=0, column=2, sticky="ew", padx=(0, 4))
-        self.history_compare_button = ttk.Button(first_row, text="比較", command=actions.compare, style="Compact.TButton")
-        self.history_compare_button.grid(row=0, column=3, sticky="ew")
-        second_row = ttk.Frame(history_actions)
-        second_row.pack(fill="x")
-        for col in range(4):
-            second_row.columnconfigure(col, weight=1)
-        self.same_seed_button = ttk.Button(second_row, text="同Seed再生成",
-            command=lambda: actions.replay(new_seed=False), state="disabled", style="Compact.TButton")
-        self.same_seed_button.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.new_seed_button = ttk.Button(second_row, text="別Seed再生成",
-            command=lambda: actions.replay(new_seed=True), state="disabled", style="Compact.TButton")
-        self.new_seed_button.grid(row=0, column=1, sticky="ew", padx=(0, 4))
-        self.history_prompt_button = ttk.Button(second_row, text="詳細", command=actions.show_prompt, style="Compact.TButton")
-        self.history_prompt_button.grid(row=0, column=2, sticky="ew", padx=(0, 4))
-        ttk.Button(second_row, text="更新", command=actions.refresh, style="Compact.TButton").grid(row=0, column=3, sticky="ew")
-        self.history_character_button = ttk.Button(history_actions, text="キャラ特徴復元",
-            command=actions.restore_character, state="disabled", style="Compact.TButton")
-        self.history_character_button.pack(fill="x", pady=(4, 0))
-        self.history_tools = ttk.Frame(history_actions)
-        ttk.Button(self.history_tools, text="素材として使用…", command=actions.use_material,
-                   style="Compact.TButton").pack(side="left", fill="x", expand=True)
-        self.adjust_button = ttk.Button(self.history_tools, text="調整する", command=actions.adjust,
-                                        style="Compact.TButton")
+        self.history_header = ttk.Frame(history_meta)
+        self.history_header.pack(fill="x", pady=(2, 3))
+        # A long model/checkpoint name must not consume extra preview rows.
+        self.history_summary_label = ttk.Label(
+            self.history_header, textvariable=self.history_details, width=1,
+            anchor="w", style="Muted.TLabel")
+        self.history_summary_label.pack(side="left", fill="x", expand=True)
+        self.history_list_toggle = ttk.Button(
+            self.history_header, text="一覧を隠す", command=self._toggle_history_list,
+            style="Compact.TButton")
+        self.history_list_toggle.pack(side="right", padx=(4, 0))
+        self.history_image = ImageViewport(history_meta, height=240, placeholder="履歴画像")
+        self.history_image.pack(fill="both", expand=True, pady=(0, 2))
+        self.history_video = VideoPreview(history_meta, height=240)
+        # Keep the same one-row toolbar even when generation is busy or
+        # selection changes. Infrequent operations remain in the menu.
+        self.history_open_button = ttk.Button(history_actions, text="開く", command=actions.open_output,
+                                              state="disabled", style="Compact.TButton")
+        self.adjust_button = ttk.Button(history_actions, text="調整する", command=actions.adjust,
+                                        state="disabled", style="Compact.TButton")
+        self.history_compare_button = ttk.Button(history_actions, text="比較", command=actions.compare,
+                                                 state="disabled", style="Compact.TButton")
+        self.history_restore_button = ttk.Button(history_actions, text="設定復元", command=actions.restore,
+                                                 state="disabled", style="Compact.TButton")
+        self.history_more = ttk.Menubutton(history_actions, text="その他…", width=7)
+        self.history_menu = tk.Menu(self.history_more, tearoff=False)
+        self.history_more.configure(menu=self.history_menu)
+        self._history_menu_indices = {}
+        for key, label, command in (
+            ("request", "プロンプト復元", actions.restore_request),
+            ("character", "キャラ特徴復元", actions.restore_character),
+            ("prompt", "詳細・実行プロンプト", actions.show_prompt),
+            ("use_as_source", "素材として使用…", actions.use_material),
+            ("same_seed", "同Seed再生成", lambda: actions.replay(new_seed=False)),
+            ("new_seed", "別Seed再生成", lambda: actions.replay(new_seed=True)),
+            ("refresh", "履歴を更新", actions.refresh),
+        ):
+            self.history_menu.add_command(label=label, command=command,
+                                          state="normal" if key == "refresh" else "disabled")
+            self._history_menu_indices[key] = self.history_menu.index("end")
+        self._history_primary_actions = {
+            "open": self.history_open_button, "adjust": self.adjust_button,
+            "compare": self.history_compare_button, "restore": self.history_restore_button,
+        }
+        for col, button in enumerate((*self._history_primary_actions.values(), self.history_more)):
+            history_actions.columnconfigure(col, weight=1)
+            button.grid(row=0, column=col, sticky="ew", padx=(0, 3) if col < 4 else 0)
+        self._schedule_history_layout()
+
+    def _history_chrome_height(self):
+        player = self.history_video if self.history_video.winfo_manager() else self.history_image
+        surface = self.history_video.surface if player is self.history_video else self.history_image.canvas
+        return (self.history_header.winfo_reqheight() + 7
+                + max(0, player.winfo_reqheight() - surface.winfo_reqheight()))
+
+    def _schedule_history_layout(self, _event=None):
+        if self._history_layout_job is None:
+            self._history_layout_job = self.after_idle(self._layout_history_panes)
+
+    def _layout_history_panes(self):
+        self._history_layout_job = None
+        split = self.history_split
+        if not self._history_list_visible or not split.winfo_ismapped() or split.winfo_height() <= 1:
+            return
+        desired = history_sash_position(split.winfo_height(), self._history_chrome_height(),
+                                        self._preferred_history_list_height)
+        if abs(split.sashpos(0) - desired) > 2:
+            split.sashpos(0, desired)
+
+    def _remember_history_sash(self, _event=None):
+        if self._history_list_visible and self.history_split.winfo_ismapped():
+            self._preferred_history_list_height = self.history_split.sashpos(0)
+            self._schedule_history_layout()
+
+    def set_history_list_visible(self, visible):
+        """Collapse only presentation, never selection or stored history."""
+        visible = bool(visible)
+        if visible == self._history_list_visible:
+            return
+        self._history_list_visible = visible
+        if visible:
+            self.history_filters.pack(before=self.history_split, fill="x")
+            self.history_split.insert(0, self.history_table_holder, weight=0)
+            self.history_list_toggle.configure(text="一覧を隠す")
+        else:
+            if self.history_split.winfo_ismapped():
+                self._preferred_history_list_height = self.history_split.sashpos(0)
+            self.history_split.forget(self.history_table_holder)
+            self.history_filters.pack_forget()
+            self.history_list_toggle.configure(text="一覧を表示")
+            self._stop_thumbnails()
+        self._schedule_history_layout()
+        if visible:
+            self._refresh_thumbnails()
+
+    def _toggle_history_list(self):
+        self.set_history_list_visible(not self._history_list_visible)
+
+    def _set_history_action_states(self, actions):
+        for key, button in self._history_primary_actions.items():
+            state = "normal" if actions.get(key, False) else "disabled"
+            if str(button.cget("state")) != state:
+                button.configure(state=state)
+        for key, index in self._history_menu_indices.items():
+            state = "normal" if key == "refresh" or actions.get(key, False) else "disabled"
+            if str(self.history_menu.entrycget(index, "state")) != state:
+                self.history_menu.entryconfigure(index, state=state)
 
     def _double_click(self, event, actions):
         if self.history_table.identify_region(event.x, event.y) not in ("tree", "cell"):
@@ -329,7 +422,7 @@ class HistoryView(ttk.Frame):
 
     def _refresh_thumbnails(self):
         if (not self.thumbnail_mode.get() or not self._thumb_visible
-                or self._busy or self._history_read_pending):
+                or not self._history_list_visible or self._busy or self._history_read_pending):
             if self._thumb_timer is not None:
                 self._stop_thumbnails()
             return
@@ -365,6 +458,9 @@ class HistoryView(ttk.Frame):
             self._thumb_timer = self.after(80, self._poll_thumbnails)
 
     def destroy(self):
+        if self._history_layout_job is not None:
+            self.after_cancel(self._history_layout_job)
+            self._history_layout_job = None
         if self._query_pending is not None:
             self.after_cancel(self._query_pending)
             self._query_pending = None
@@ -427,7 +523,7 @@ class HistoryView(ttk.Frame):
         start = page.offset + 1 if page.total else 0
         self.page_text.set(f"{start}–{page.offset + page.display_count} / {page.total}件")
         self.prev_page.configure(state="normal" if page.offset else "disabled")
-        self.next_page.configure(state="normal" if page.offset + len(page.entries) < page.total else "disabled")
+        self.next_page.configure(state="normal" if page.offset + page.display_count < page.total else "disabled")
         self.apply_entries(page.entries, select_id)
         if not page.entries:
             self.history_details.set("該当する素材がありません")
@@ -518,11 +614,12 @@ class HistoryView(ttk.Frame):
         self.history_video.set_source(path)
         if path is not None:
             self.history_image.pack_forget()
-            self.history_video.pack(fill="x", pady=(0, 4))
+            self.history_video.pack(fill="both", expand=True, pady=(0, 2))
         else:
             self.history_video.pack_forget()
             if not self.history_image.winfo_manager():
-                self.history_image.pack(fill="both", expand=True, pady=(0, 4))
+                self.history_image.pack(fill="both", expand=True, pady=(0, 2))
+        self._schedule_history_layout()
 
     def refresh_selection(self, workflows, *, working, visible) -> None:
         # Only decode thumbnails when their tab is visible and generation idle.
@@ -544,31 +641,12 @@ class HistoryView(ttk.Frame):
         if getattr(self, "_history_selection_key", None) == selection_key:
             return
         self._history_selection_key = selection_key
-        state = "normal" if history_can_replay(selected, workflows, working=working) else "disabled"
-        self.same_seed_button.configure(state=state)
-        self.new_seed_button.configure(state=state)
-
-        if hasattr(self, "history_open_button"):
-            actions = history_action_state(selected, workflows, working=working)
-            for button, key in (
-                (self.history_open_button, "open"), (self.history_restore_button, "restore"),
-                (self.history_compare_button, "compare"), (self.history_prompt_button, "prompt"),
-            ):
-                button.configure(state="normal" if actions[key] or (key == "compare" and group and not working) else "disabled")
-            if hasattr(self, "history_request_button"):
-                self.history_request_button.configure(state="normal" if actions["request"] else "disabled")
-            if hasattr(self, "history_character_button"):
-                self.history_character_button.configure(state="normal" if actions["character"] else "disabled")
-            if hasattr(self, "adjust_button"):
-                if len(selected) == 1 and not working and can_adjust(selected[0], workflows):
-                    if not self.adjust_button.winfo_manager():
-                        self.adjust_button.pack(side="left", fill="x", expand=True, padx=(4, 0))
-                else:
-                    self.adjust_button.pack_forget()
-            if actions["use_as_source"]:
-                self.history_tools.pack(fill="x", pady=(4, 0))
-            else:
-                self.history_tools.pack_forget()
+        actions = history_action_state(selected, workflows, working=working)
+        replay = history_can_replay(selected, workflows, working=working)
+        actions.update(same_seed=replay, new_seed=replay,
+                       adjust=bool(len(selected) == 1 and not working and can_adjust(selected[0], workflows)),
+                       compare=bool(not working and (actions["compare"] or group)))
+        self._set_history_action_states(actions)
         if group:
             members = self._group_members["g:" + group]
             self.set_video(None)
@@ -617,10 +695,10 @@ class HistoryView(ttk.Frame):
             self._stop_thumbnails()
             self.favorite_button.configure(state="disabled")
             self.archive_button.configure(state="disabled")
-            for button in (self.same_seed_button, self.new_seed_button, self.history_request_button,
-                           self.history_character_button, self.history_restore_button):
-                button.configure(state="disabled")
-            self.history_tools.pack_forget()
+            for key in ("adjust", "restore", "compare"):
+                self._history_primary_actions[key].configure(state="disabled")
+            for key in ("same_seed", "new_seed", "request", "character", "use_as_source"):
+                self.history_menu.entryconfigure(self._history_menu_indices[key], state="disabled")
         # A visible selection must re-evaluate action availability when the
         # task ends, even if no selection event arrived while it was busy.
         self._history_selection_key = None

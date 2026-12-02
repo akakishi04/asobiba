@@ -2414,6 +2414,7 @@ class Application:
                 self.tabs.select(self.history_panel)
                 self.history_panel.history_image.set_source(entry.first_image)
                 self.history_panel.history_image.fit()
+                self.history_panel.set_history_list_visible(False)
                 self._set_output_expanded(True)
         else:
             messagebox.showinfo("履歴", "保存済みファイルを1件選択してください")

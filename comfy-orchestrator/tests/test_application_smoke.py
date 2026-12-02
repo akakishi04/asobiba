@@ -219,6 +219,11 @@ class ApplicationSmokeTests(unittest.TestCase):
                     self.assertEqual(app.history_panel.history_image.scale, 2)
                     app.history_panel.history_image.fit()
                     self.assertTrue(app.history_panel.history_image.fit_mode)
+                    app.history_panel.set_history_list_visible(False)
+                    self.assertEqual(len(app.history_panel.history_split.panes()), 1)
+                    self.assertEqual(app.history_panel.selected_entries()[0].id, entry.id)
+                    app.history_panel.set_history_list_visible(True)
+                    self.assertEqual(len(app.history_panel.history_split.panes()), 2)
                     group_id = group["id"]
                     children = [app.history_store.record(prompt_id=f"smoke-group-{i}",
                                 workflow_id="wai_t2i_basic", kind="t2i", request_text="grouped",

@@ -11,7 +11,7 @@ import unittest
 from types import SimpleNamespace
 
 from comfy_orchestrator import gui
-from comfy_orchestrator.output_views import ResultView, HistoryView
+from comfy_orchestrator.output_views import ResultView, HistoryView, history_sash_position
 from comfy_orchestrator.generation_view import GenerationView
 
 
@@ -79,11 +79,90 @@ class InitialGeometryTests(unittest.TestCase):
         self.assertIn('self.form_canvas.configure(yscrollcommand=', form_source)
         self.assertIn('for col in (1, 3):', form_source)
         self.assertIn('preview_meta.pack(side="bottom", fill="x")', result_source)
-        self.assertIn('content.add(history_meta, weight=2)', history_source)
+        self.assertIn('content.add(history_meta, weight=1)', history_source)
+        self.assertIn('content.add(table_holder, weight=0)', history_source)
+        self.assertIn('selectmode="extended", height=3', history_source)
+        self.assertIn('history_actions.columnconfigure(col, weight=1)', history_source)
+        self.assertNotIn('second_row.pack', history_source)
+        self.assertIn('self.history_menu.add_command', history_source)
         self.assertIn('self.history_image = ImageViewport(', history_source)
         self.assertNotIn('self.root.geometry("1240x910")', source)
         self.assertNotIn('self.root.minsize(960, 760)', source)
         self.assertNotIn('self.logs_panel.pack(fill="x")', source)
+
+
+class HistoryPreviewLayoutTests(unittest.TestCase):
+    def test_sash_reserves_preview_space_at_normal_and_reduced_heights(self):
+        for height, chrome in ((600,70),(450,65),(350,70),(270,90),(150,70)):
+            with self.subTest(height=height,chrome=chrome):
+                available = max(0, height - chrome - 8)
+                minimum_list = min(72, available // 3)
+                minimum_preview = min(220, available - minimum_list)
+                for preferred in (None, 100, 800, 0):
+                    position = history_sash_position(height, chrome, preferred)
+                    self.assertGreaterEqual(position, minimum_list)
+                    self.assertGreaterEqual(available-position, minimum_preview)
+        self.assertEqual(history_sash_position(600,70,150),150)
+        self.assertEqual(history_sash_position(0,70),0)
+
+    def test_real_history_view_compacts_and_collapses_without_losing_selection(self):
+        import tkinter as tk
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        from comfy_orchestrator.output_views import HistoryActions
+        from comfy_orchestrator.history import HistoryStore
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        try:
+            root.geometry("900x560")
+            actions = HistoryActions(**{key: Mock() for key in HistoryActions.__dataclass_fields__})
+            view = HistoryView(root, actions)
+            view.pack(fill="both", expand=True)
+            root.update()
+            with tempfile.TemporaryDirectory() as folder:
+                store = HistoryStore(Path(folder))
+                output = store.outputs / "preview.png"
+                photo = tk.PhotoImage(master=root, width=128, height=72)
+                photo.put("#ffffff", to=(0,0,128,72))
+                photo.write(str(output),format="png")
+                entry = store.record(prompt_id="preview",workflow_id="wai_t2i_basic",
+                                     kind="t2i",request_text="test",parameters={"positive_prompt":"tree"},
+                                     images=[output])
+                view.apply_page(store.query_entries(view.query()),entry.id)
+                cfg = gui.core.load_config(gui.EXAMPLE)
+                view.refresh_selection(cfg["workflows"],working=False,visible=True)
+                root.update()
+                normal = view.history_image.canvas.winfo_height()
+                self.assertGreaterEqual(normal, 180)
+                self.assertEqual(view.history_image.path,output)
+                self.assertEqual(str(view.history_menu.entrycget(view._history_menu_indices["prompt"],"state")),"normal")
+                view.set_busy(True)
+                root.update()
+                self.assertEqual(view.history_image.canvas.winfo_height(),normal)
+                self.assertEqual(str(view.adjust_button.cget("state")),"disabled")
+                self.assertEqual(str(view.history_restore_button.cget("state")),"disabled")
+                self.assertEqual(str(view.history_menu.entrycget(view._history_menu_indices["request"],"state")),"disabled")
+                self.assertEqual(str(view.history_open_button.cget("state")),"normal")
+                view.set_history_list_visible(False)
+                root.update()
+                self.assertGreater(view.history_image.canvas.winfo_height(),normal)
+                self.assertEqual(len(view.history_split.panes()),1)
+                self.assertEqual(view.selected_entries()[0].id,entry.id)
+                self.assertEqual(view.history_image.path,output)
+                view.set_history_list_visible(True)
+                root.update()
+                self.assertEqual(len(view.history_split.panes()),2)
+                self.assertEqual(view.selected_entries()[0].id,entry.id)
+                self.assertGreaterEqual(view.history_image.canvas.winfo_height(),180)
+                view.set_busy(False)
+                view.refresh_selection(cfg["workflows"],working=False,visible=True)
+                self.assertEqual(str(view.adjust_button.cget("state")),"normal")
+                self.assertEqual(str(view.history_menu.entrycget(view._history_menu_indices["request"],"state")),"normal")
+        finally:
+            root.destroy()
 
 
 class ScrollingTests(unittest.TestCase):
