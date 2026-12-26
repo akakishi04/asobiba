@@ -42,21 +42,26 @@ def generate(api, mode, instruction, observation, timeout, *, rules=""):
     data = {"mode": mode, "instruction": instruction, "caption": observation}
     schema = {"type": "object", "properties": {"prompt": {"type": "string"}},
               "required": ["prompt"], "additionalProperties": False}
-    body = {"model": MODEL, "temperature": 0.2, "max_tokens": 1024,
+    result, timings = structured(api, SYSTEM + "\n" + rules, data, schema, timeout)
+    if (not isinstance(result, dict) or not isinstance(result.get("prompt"), str)
+            or not result["prompt"].strip() or "<think>" in result["prompt"]):
+        raise ValueError("生成結果が不正です")
+    return result["prompt"].strip(), timings
+
+
+def structured(api, system, data, schema, timeout, *, name="qwen_image_prompt", limit=1024):
+    body = {"model": MODEL, "temperature": 0.2, "max_tokens": limit,
             "chat_template_kwargs": {"enable_thinking": False},
             "response_format": {"type": "json_schema", "json_schema": {
-                "name": "qwen_image_prompt", "strict": True, "schema": schema}},
-            "messages": [{"role": "system", "content": SYSTEM + "\n" + rules},
+                "name": name, "strict": True, "schema": schema}},
+            "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
     reply = request(*api, "/v1/chat/completions", body, timeout)
     choice = reply["choices"][0]
     if choice["finish_reason"] != "stop":
         raise ValueError("生成が途中で終了しました")
     result = json.loads(choice["message"]["content"])
-    if (not isinstance(result, dict) or not isinstance(result.get("prompt"), str)
-            or not result["prompt"].strip() or "<think>" in result["prompt"]):
-        raise ValueError("生成結果が不正です")
-    return result["prompt"].strip(), reply.get("timings", {})
+    return result, reply.get("timings", {})
 
 
 def main(argv=None):

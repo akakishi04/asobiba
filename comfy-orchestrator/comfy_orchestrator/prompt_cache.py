@@ -27,6 +27,9 @@ def make_cache_key(request, settings, workflows, hints, sources, character_trait
         "h3_prompt.py", "prompt_inference.py", "workflow_registry.py", "ollama_client.py",
         "image_prompts.py", "camera_spec.py", "structured_format.py", "structured_output.py", "image_prompt_quality.py", "scene_constraints.py", "reasoning_policy.py", "visual_intent.py", "model_prompt_profiles.py", "character_defaults.py", "prompt_lexicon.py",
     )}
+    if settings.get("provider") == "local_scene":
+        for name in ("qwen_prompt.py", "scene.py"):
+            version[name] = content_sha256(policy / name)
     identity = {
         "version": version, "request": request, "settings": settings,
         "workflows": workflows, "hints": hints, "character_traits": character_traits,

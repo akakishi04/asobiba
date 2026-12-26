@@ -37,6 +37,7 @@ class SinglePromptDraft:
         self.workflow_id = result["workflow_id"]
         self.parameters = copy.deepcopy(result["parameters"])
         self.request = request
+        self.scene = result.get("scene")
         self.assets = dict(assets)
         self.context = copy.deepcopy(context)
         self._temporary = temporary
@@ -77,7 +78,7 @@ class SinglePromptDraft:
             result, _, _ = controller.generate(request, workflow_id, overrides,
                                                **assets, **context, dry_run=True)
             draft = cls(controller, result, request, assets, context, temporary)
-            if cache is not None:
+            if cache is not None and draft.scene is None and not controller.config.get("_direct_qwen"):
                 draft.translate(cache, best_effort=True)
             check_cancel(controller.cancel_event)
             return draft

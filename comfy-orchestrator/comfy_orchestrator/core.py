@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .parameters import OrchestratorError, PARAMS, check_param
 from . import image_prompts, camera_spec
-from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY, QWEN21_IDS
+from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY, QWEN21_IDS, QWEN21_ID
 from .model_registry import model_filename
 from .jobs import (JobJournal, JobCancellationRequested, JobExecutionFailed,
                    JobSubmissionRejected, run_job)
@@ -90,6 +90,11 @@ from .comfy_client import ComfyUI, combo_choices
 from .ollama_client import Ollama
 
 
+def can_plan_qwen_scene(workflow, image, mask, pose, composition, traits, references):
+    return (workflow in QWEN_IDS | {QWEN21_ID}
+            and not any((image, mask, pose, composition, traits, references)))
+
+
 @freeze_generation_inputs
 def execute(
     config: dict, config_path: Path, request: str, image: Path | None = None,
@@ -136,6 +141,11 @@ def execute(
     ):
         raise OrchestratorError("自然文の指示を入力してください（I2Vの参照画像のみ指定時は省略できます）")
     direct_qwen = config.get("_direct_qwen") is True and selected_workflow in QWEN_IDS | QWEN21_IDS
+    local_scene = (not direct_qwen and config.get("_local_qwen_scene") is True
+                   and can_plan_qwen_scene(selected_workflow, image, mask_image, pose_image,
+                                           composition_image, character_traits,
+                                           (job_context or {}).get("character_references")))
+    scene_data = None
     use_prompt_llm = not direct_qwen and needs_prompt_llm(
         config, request, character_traits, composition_image, workflow_id=selected_workflow,
     )
@@ -235,6 +245,9 @@ def execute(
                             checkpoint_options, cancel_event)
     llm_key = "llm" if "llm" in config else "ollama"
     settings = config[llm_key]
+    if local_scene:
+        from . import scene
+        settings = {"provider": "local_scene", "model": scene.qwen_prompt.MODEL}
     if camera:
         if llm_key != "llm":
             raise OrchestratorError("カメラ設定はLM Studio接続を使用してください")
@@ -262,6 +275,11 @@ def execute(
                                                "mask": mask_image, "composition": composition_image}
             cache_key = make_cache_key(request, settings, workflows, hints, sources, character_traits)
             cached_plan = prompt_cache.get(cache_key)
+            if local_scene and cached_plan is not None:
+                envelope, cached_plan = cached_plan, None
+                scene_data = scene.validate(envelope.get("scene"))
+                if isinstance(envelope.get("plan"), dict):
+                    cached_plan = envelope["plan"]
         except CACHE_ERRORS as exc:
             note(f"解釈キャッシュ読込失敗（通常処理を継続）: {exc}")
         if cached_plan is not None:
@@ -296,6 +314,10 @@ def execute(
     if cached_plan is not None:
         note("LLM: 解釈キャッシュを使用")
         plan = cached_plan
+    elif local_scene:
+        scene_data, english = scene.from_text(request, camera_spec.policy(camera) if camera else "",
+                                              note, check_cancelled)
+        plan = {"workflow_id": selected_workflow, "parameters": {"positive_prompt": english}}
     elif direct_qwen:
         note("Qwen Image: 入力プロンプトを直接使用")
         plan = {"workflow_id": selected_workflow, "parameters": {"positive_prompt": request.strip()}}
@@ -457,12 +479,13 @@ def execute(
         saved_params["text_only_h3"] = True
     if cache_key is not None and cached_plan is None:
         try:
-            prompt_cache.put(cache_key, plan)
+            prompt_cache.put(cache_key, {"scene": scene_data, "plan": plan} if local_scene else plan)
         except CACHE_ERRORS as exc:
             note(f"解釈キャッシュ保存失敗（通常処理を継続）: {exc}")
     note(f"ワークフロー確定: {workflow_id}")
     if dry_run:
-        return {"status": "dry_run", "workflow_id": workflow_id, "parameters": saved_params}
+        return {"status": "dry_run", "workflow_id": workflow_id, "parameters": saved_params,
+                **({"scene": scene_data} if local_scene else {})}
 
     return submit_prepared(
         comfy, workflow_id, selection, template, params, saved_params,

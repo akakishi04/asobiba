@@ -2,7 +2,16 @@
 
 用意済みの **ComfyUIワークフロー**を自然文から実行する、Windows向けローカルGUIです。LLMの解釈には **LM Studio** を標準採用し、追加のOllama導入は不要です。Python 3.11+（Tkinterは通常のWindows版Pythonに同梱）が必要です。追加Python依存は標準ランチャーが起動時に確認・導入します。
 
-## まずGUIを起動する
+## Qwen Image で画像を参照せずに生成する
+
+[ローカルモデル導入手順](docs/torii.md)で llama.cpp と Qwen3.5-4B Heretic を準備済みなら、
+ComfyUI と run_gui.bat を起動し、Qwen Image 2.1 または 2512（Lightning 含む）を選択。
+画像・キャラ参照を解除し「直接使用」をオフにして日本語を入力する。
+「プロンプト確認」または「画像生成」で11項目に分解して英文に統合する。
+この処理に LM Studio と ToriiGate の起動は不要。確認画面の「要素別に修正…」で内訳を編集できる。
+任意の日本語訳・日本語訳からの編集には従来どおり LM Studio を使用する。
+
+## LM Studio を使う場合の起動手順
 
 1. **LM Studio 0.4.0以降**を起動し、**Developer / Local Server** からサーバーを有効にする（標準ポート `1234`）。
 2. ComfyUIを通常どおり起動する（標準ポート `8188`）。`waiIllustriousSDXL_v170.safetensors` がComfyUIに配置済みであること。

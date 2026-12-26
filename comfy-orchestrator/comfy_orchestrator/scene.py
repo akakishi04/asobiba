@@ -113,3 +113,40 @@ def compose(home, mode, instruction, fields):
     with (home / f"prompt-{time.time_ns()}.json").open("x", encoding="utf-8") as out:
         json.dump(report, out, ensure_ascii=False, indent=2)
     return prompt
+
+
+DECOMPOSE = """Plan a single image from the user's instruction in compact English JSON.
+Use one character per person, ordered left to right, with appearance, outfit, expression
+and pose separated. Use [] for a scene without people. Keep composition, background,
+lighting, style, color, effects and objects separate. Preserve all explicit details,
+counts, exclusions, and exact lettering in its original language. Fill unspecified framing
+and lighting conservatively, consistent with the scene. Default to anime illustration
+unless the request indicates another style. Do not add new subjects. Use empty strings
+for inapplicable details. Camera settings have priority over conflicting framing."""
+
+
+def from_text(instruction, camera_policy, note, check):
+    """Two constrained requests to one short-lived text-only server."""
+    import http.client
+    from .parameters import OrchestratorError
+    home = torii.HOME
+    note("Qwen3.5 起動中")
+    try:
+        with torii.server(home, 8192, 99, 240, model=qwen_prompt.MODEL, projector=None,
+                          log_name="qwen-prompt.log") as api:
+            check()
+            note("Qwen3.5 1/2 日本語指示を11項目に分解中")
+            data, _ = qwen_prompt.structured(api, DECOMPOSE + "\n" + camera_policy,
+                                             {"instruction": instruction}, SCHEMA, 240,
+                                             name="scene", limit=1536)
+            validate(data)
+            check()
+            note("Qwen3.5 2/2 英文プロンプトに統合中")
+            prompt, _ = qwen_prompt.generate(api, "generate", instruction, data, 240,
+                                             rules=camera_policy)
+            check()
+        return data, prompt
+    except (OSError, ValueError, TypeError, LookupError, http.client.HTTPException, RuntimeError) as exc:
+        if isinstance(exc, OrchestratorError):
+            raise
+        raise OrchestratorError(f"Qwen3.5 のローカル生成に失敗しました。{exc}") from exc

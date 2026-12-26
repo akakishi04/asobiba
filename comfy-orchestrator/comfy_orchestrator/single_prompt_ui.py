@@ -25,7 +25,8 @@ class SinglePromptWindow(tk.Toplevel):
         self.on_action = on_action
         self.on_close = on_close
         self.busy = False
-        self.language = tk.StringVar(master=self, value="日本語" if self._has_japanese() else "英語")
+        self.local_scene = getattr(draft, "scene", None) is not None
+        self.language = tk.StringVar(master=self, value="日本語" if not self.local_scene and self._has_japanese() else "英語")
         self._display_language = self.language.get()
         self.baseline = {}
         self.editors = {}
@@ -46,6 +47,9 @@ class SinglePromptWindow(tk.Toplevel):
         self.revert_button.pack(side="left", padx=(6, 0))
         self.rewrite_button = ttk.Button(toolbar, text="プロンプト再生成", command=lambda: self._act("regenerate"))
         self.rewrite_button.pack(side="right")
+        if self.local_scene:
+            self.translate_button.configure(text="日本語訳 (LM Studio)")
+            self.rewrite_button.configure(text="要素別に修正…", command=self._edit_scene)
         self.formats_button = None
         if draft.workflow_id == ANIMA_ID:
             self.formats_button = ttk.Button(toolbar, text="両形式・実行用", command=self._show_formats)
@@ -53,7 +57,7 @@ class SinglePromptWindow(tk.Toplevel):
         footer = ttk.Frame(panel)
         footer.pack(side="bottom", fill="x", pady=(6, 0))
         self.reasoning_box = None
-        if reasoning_variable is not None and image_prompts.prompt_format(draft.workflow_id) is not None:
+        if not self.local_scene and reasoning_variable is not None and image_prompts.prompt_format(draft.workflow_id) is not None:
             ttk.Label(footer, text="LLM思考").pack(side="left")
             self.reasoning_box = ttk.Combobox(footer, textvariable=reasoning_variable,
                 values=tuple(IMAGE_REASONING_LABELS.values()), state="readonly", width=5)
@@ -77,6 +81,27 @@ class SinglePromptWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.reload()
         self.grab_set()
+
+    def _edit_scene(self):
+        from .scene import columns
+        from .scene_ui import SceneWindow
+        if self._display_language != "英語":
+            messagebox.showinfo("要素別", "英語表示に戻してから編集してください", parent=self)
+            return
+        current = self._values()["positive_prompt"]
+
+        def apply(text):
+            editor = self.editors["positive_prompt"]
+            editor.delete("1.0", "end")
+            editor.insert("1.0", text)
+
+        window = SceneWindow(self, current, "", apply)
+        if not hasattr(window, "last"):
+            window.instruction.delete("1.0", "end")
+            window.instruction.insert("1.0", self.draft.request)
+            for key, value in columns(self.draft.scene).items():
+                window.rows[key][1].insert(0, value)
+        window.bind("<Destroy>", lambda event: self.grab_set() if event.widget is window else None)
 
     def _has_japanese(self):
         return all(value is not None for value in self.draft.japanese(self.cache).values())

@@ -643,7 +643,7 @@ class Application:
         self._switch_theme()
         self._update_generation_controls()
         install_native_ime_font(self.prompt)
-        self._log("Qwen Imageは「要素別…」からローカル統合できます。通常の自然文処理にはLM Studioを起動してください。")
+        self._log("参照なしのQwen Imageはローカルで要素分解・統合します。")
         self._log("設定は comfy-orchestrator/config.json に保存され、Gitには含まれません。")
 
     def _toggle_extra_references(self) -> None:
@@ -2725,7 +2725,9 @@ class Application:
         if direct and (self.character_traits or composition):
             messagebox.showwarning("直接使用", "キャラ特徴・構図参照は解除し、要素別画面で指定してください")
             return
-        use_prompt_llm = not direct and core.needs_prompt_llm(
+        local_scene = not direct and core.can_plan_qwen_scene(
+            selected, image, mask, pose, composition, self.character_traits, self.character_references)
+        use_prompt_llm = not (direct or local_scene) and core.needs_prompt_llm(
             self.config, prompt, self.character_traits, composition, workflow_id=selected,
         )
         if use_prompt_llm and self.model.get().strip() in ("", "SELECT_IN_GUI"):
@@ -2768,6 +2770,8 @@ class Application:
         cfg = copy.deepcopy(self.config)
         if direct:
             cfg["_direct_qwen"] = True
+        elif local_scene:
+            cfg["_local_qwen_scene"] = True
         prompt_cache = self.prompt_cache if self.use_prompt_cache.get() else None
         approved_traits = None if is_video else (self.character_traits or None)
         approved_images = tuple(self.character_references) if approved_traits else ()
@@ -2848,7 +2852,8 @@ class Application:
                           character_analysis=approved_analysis, character_references=approved_images)
         self._set_busy("生成準備中...")
         self._log("開始: " + ("解釈のみテスト" if dry_run else "動画生成" if is_video else "画像生成")
-                  + (f" / model={cfg['llm']['model']}" if use_prompt_llm else " / LLMなし"))
+                  + (" / Qwen3.5 ローカル" if local_scene else
+                     f" / model={cfg['llm']['model']}" if use_prompt_llm else " / LLMなし"))
 
         controller = self._controller(cfg, prompt_cache)
         self._launch_generation(lambda: controller.generate(
