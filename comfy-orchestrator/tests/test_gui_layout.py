@@ -129,7 +129,7 @@ class HistoryPreviewLayoutTests(unittest.TestCase):
                 photo.put("#ffffff", to=(0,0,128,72))
                 photo.write(str(output),format="png")
                 entry = store.record(prompt_id="preview",workflow_id="wai_t2i_basic",
-                                     kind="t2i",request_text="test",parameters={"positive_prompt":"tree"},
+                                     kind="t2i",request_text="test",parameters={"positive_prompt":"tree","seed":42},
                                      images=[output])
                 view.apply_page(store.query_entries(view.query()),entry.id)
                 cfg = gui.core.load_config(gui.EXAMPLE)
