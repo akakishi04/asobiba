@@ -38,7 +38,7 @@ def setup(home):
              home / MODEL, item["lfs"]["sha256"])
 
 
-def generate(api, mode, instruction, observation, timeout):
+def generate(api, mode, instruction, observation, timeout, *, rules=""):
     data = {"mode": mode, "instruction": instruction, "caption": observation}
     schema = {"type": "object", "properties": {"prompt": {"type": "string"}},
               "required": ["prompt"], "additionalProperties": False}
@@ -46,7 +46,7 @@ def generate(api, mode, instruction, observation, timeout):
             "chat_template_kwargs": {"enable_thinking": False},
             "response_format": {"type": "json_schema", "json_schema": {
                 "name": "qwen_image_prompt", "strict": True, "schema": schema}},
-            "messages": [{"role": "system", "content": SYSTEM},
+            "messages": [{"role": "system", "content": SYSTEM + "\n" + rules},
                          {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
     reply = request(*api, "/v1/chat/completions", body, timeout)
     choice = reply["choices"][0]

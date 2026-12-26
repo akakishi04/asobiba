@@ -135,7 +135,8 @@ def execute(
         config, selected_workflow, image, mask_image, pose_image, composition_image,
     ):
         raise OrchestratorError("自然文の指示を入力してください（I2Vの参照画像のみ指定時は省略できます）")
-    use_prompt_llm = needs_prompt_llm(
+    direct_qwen = config.get("_direct_qwen") is True and selected_workflow in QWEN_IDS | QWEN21_IDS
+    use_prompt_llm = not direct_qwen and needs_prompt_llm(
         config, request, character_traits, composition_image, workflow_id=selected_workflow,
     )
     if character_traits is not None:
@@ -295,6 +296,9 @@ def execute(
     if cached_plan is not None:
         note("LLM: 解釈キャッシュを使用")
         plan = cached_plan
+    elif direct_qwen:
+        note("Qwen Image: 入力プロンプトを直接使用")
+        plan = {"workflow_id": selected_workflow, "parameters": {"positive_prompt": request.strip()}}
     elif not use_prompt_llm:
         # The image is the primary conditioning; avoid a needless LLM load.
         note("I2V: 参照画像のみ（LLMを使用しません）")

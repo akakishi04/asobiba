@@ -109,21 +109,21 @@ def server(home, context, layers, timeout, *, model=MODEL, projector=VISION, log
                     proc.wait()
 
 
-def caption(port, key, url, timeout):
+def caption(port, key, url, timeout, *, schema=SCHEMA, prompt=PROMPT, validator=None):
     payload = {"model": MODEL, "temperature": 0, "max_tokens": 1536,
                "chat_template_kwargs": {"enable_thinking": False},
                "response_format": {"type": "json_schema", "json_schema": {
-                   "name": "anime_caption", "strict": True, "schema": SCHEMA}},
+                   "name": "anime_caption", "strict": True, "schema": schema}},
                "messages": [{"role": "system", "content": SYSTEM},
                             {"role": "user", "content": [
                                 {"type": "image_url", "image_url": {"url": url}},
-                                {"type": "text", "text": PROMPT}]}]}
+                                {"type": "text", "text": prompt}]}]}
     reply = request(port, key, "/v1/chat/completions", payload, timeout)
     choice = reply["choices"][0]
     if choice["finish_reason"] != "stop":
         raise ValueError("出力が途中で終了しました")
     data = json.loads(choice["message"]["content"])
-    validate_caption(data)
+    (validator or validate_caption)(data)
     return data, reply.get("timings", {}), reply.get("usage", {})
 
 

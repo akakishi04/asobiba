@@ -542,6 +542,11 @@ class Application:
         self.options_form = self.generation_view.options_form
         self.form_window = self.generation_view.form_window
         self.prompt_title = self.generation_view.prompt_title
+        self.direct_qwen = tk.BooleanVar(master=self.root, value=False)
+        ttk.Button(self.prompt_title.master, text="要素別…", style="Compact.TButton",
+                   command=self._scene_editor).pack(side="left", padx=3)
+        ttk.Checkbutton(self.prompt_title.master, text="直接使用",
+                        variable=self.direct_qwen).pack(side="left")
         self.camera_button = self.generation_view.camera_button
         self.lora_button = ttk.Button(self.camera_button.master, text="LoRA…", command=self._edit_loras,
                                       style="Compact.TButton")
@@ -638,7 +643,7 @@ class Application:
         self._switch_theme()
         self._update_generation_controls()
         install_native_ime_font(self.prompt)
-        self._log("GUI起動。LM StudioのDeveloper画面でLocal Serverを起動してください。")
+        self._log("Qwen Imageは「要素別…」からローカル統合できます。通常の自然文処理にはLM Studioを起動してください。")
         self._log("設定は comfy-orchestrator/config.json に保存され、Gitには含まれません。")
 
     def _toggle_extra_references(self) -> None:
@@ -2659,6 +2664,22 @@ class Application:
         enabled = any(available[key] for key in self._long_menu_keys)
         self.long_actions_button.configure(state="normal" if enabled else "disabled")
 
+    def _scene_editor(self):
+        if self.working or self.character_analysis_running:
+            return
+        if self._active_workflow() not in core.QWEN_IDS | QWEN21_IDS:
+            return messagebox.showinfo("要素別", "Qwen Imageを選択してください", parent=self.root)
+        from .scene_ui import SceneWindow
+
+        def apply(text):
+            self.prompt.edit_separator()
+            self.prompt.replace("1.0", "end-1c", text)
+            self.prompt.edit_separator()
+            self.direct_qwen.set(True)
+
+        SceneWindow(self.root, self.prompt.get("1.0", "end-1c"),
+                    self.reference_image.get().strip(), apply)
+
     def _start(self, dry_run: bool) -> None:
         if self.working:
             return
@@ -2699,7 +2720,12 @@ class Application:
         ):
             messagebox.showwarning("入力が必要です", "生成内容を入力してください。")
             return
-        use_prompt_llm = core.needs_prompt_llm(
+        direct = (selected in core.QWEN_IDS | QWEN21_IDS
+                  and getattr(self, "direct_qwen", None) and self.direct_qwen.get())
+        if direct and (self.character_traits or composition):
+            messagebox.showwarning("直接使用", "キャラ特徴・構図参照は解除し、要素別画面で指定してください")
+            return
+        use_prompt_llm = not direct and core.needs_prompt_llm(
             self.config, prompt, self.character_traits, composition, workflow_id=selected,
         )
         if use_prompt_llm and self.model.get().strip() in ("", "SELECT_IN_GUI"):
@@ -2740,6 +2766,8 @@ class Application:
             messagebox.showerror("生成設定エラー", str(exc))
             return
         cfg = copy.deepcopy(self.config)
+        if direct:
+            cfg["_direct_qwen"] = True
         prompt_cache = self.prompt_cache if self.use_prompt_cache.get() else None
         approved_traits = None if is_video else (self.character_traits or None)
         approved_images = tuple(self.character_references) if approved_traits else ()
