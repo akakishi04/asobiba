@@ -39,3 +39,5 @@ python -m comfy_orchestrator.torii --setup --pick
 GUI統合、常駐・切替、初回トークン時間の測定、複数画像の統合は次工程。
 
 配布元 [モデル](https://huggingface.co/Minthy/ToriiGate-0.5) ／ [GGUF](https://huggingface.co/mradermacher/ToriiGate-0.5-GGUF) ／ [llama.cpp](https://github.com/ggml-org/llama.cpp/releases)
+
+初回に最新版が nightly-tag.txt のみを配布している場合、SHA256 照合後に指定先のビルドを確認する。見つからない場合は直近10リリースから同一ビルドの CUDA 12.4 本体と DLL が揃ったものを選ぶ。

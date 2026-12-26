@@ -99,3 +99,32 @@ class ToriiTests(unittest.TestCase):
         self.assertEqual(report["caption"], data)
         self.assertEqual(report["gpu0_peak_sampled_mib"], 3)
         self.assertNotIn("base64", str(report))
+
+    def build(self):
+        return {"tag_name": "b13718", "prerelease": True, "assets": [
+            {"name": prefix + "-bin-win-cuda-12.4-x64.zip", "digest": "sha256:" + "a"*64}
+            for prefix in ("llama-b13718", "cudart-llama")]}
+
+    def test_stable_release_points_to_build(self):
+        data = b"b13718\n"
+        stable = {"tag_name": "v1.2.0", "assets": [
+            {"name": "nightly-tag.txt", "digest": "sha256:" + hashlib.sha256(data).hexdigest()}]}
+        with patch.object(setup, "metadata", side_effect=[stable, self.build()]) as api, \
+                patch.object(setup.urllib.request, "urlopen", return_value=io.BytesIO(data)):
+            tag, archives = setup.select_build()
+        self.assertEqual(tag, "b13718")
+        self.assertEqual(len(archives), 2)
+        api.assert_called_with(setup.RELEASES + "/tags/b13718")
+
+    def test_skip_incomplete_build(self):
+        broken = self.build()
+        broken["assets"][1]["digest"] = None
+        with patch.object(setup, "metadata", side_effect=[{"tag_name": "v1.2.0"},
+                          [broken, self.build()]]):
+            self.assertEqual(setup.select_build()[0], "b13718")
+
+    def test_no_complete_pair_no_lock(self):
+        with patch.object(setup, "metadata", side_effect=[{"tag_name": "v1.2.0"}, []]):
+            with self.assertRaisesRegex(ValueError, "CUDA"):
+                setup.install(self.home)
+        self.assertFalse((self.home / "versions.json").exists())

@@ -40,19 +40,57 @@ def download(url, dest, expected):
         tmp.rename(dest)
 
 
+RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
+DOWNLOAD = "https://github.com/ggml-org/llama.cpp/releases/download"
+
+
+def build_pair(release):
+    tag = release.get("tag_name", "")
+    if release.get("draft") or not re.fullmatch(r"b[0-9]+|v[0-9]+(?:[.][0-9]+){2}", tag):
+        return None
+    assets = {a["name"]: a.get("digest") or "" for a in release.get("assets", [])}
+    suffix = "-bin-win-cuda-12.4-x64.zip"
+    names = (f"llama-{tag}" + suffix, "cudart-llama" + suffix)
+    if all(re.fullmatch("sha256:[a-f0-9]{64}", assets.get(name, "")) for name in names):
+        return tag, {name: assets[name][7:] for name in names}
+    return None
+
+
+def select_build():
+    latest = metadata(RELEASES + "/latest")
+    pair = build_pair(latest)
+    if pair:
+        return pair
+    tag = latest.get("tag_name", "")
+    print(f"llama.cpp latest: {tag} (looking for Windows CUDA binaries)", flush=True)
+    if re.fullmatch(r"v[0-9]+(?:[.][0-9]+){2}", tag):
+        for asset in latest.get("assets", []):
+            if asset["name"] != "nightly-tag.txt":
+                continue
+            try:
+                with tempfile.TemporaryDirectory() as folder:
+                    pointer = Path(folder) / "nightly-tag.txt"
+                    download(f"{DOWNLOAD}/{tag}/nightly-tag.txt", pointer,
+                             (asset.get("digest") or "").removeprefix("sha256:"))
+                    build = pointer.read_text(encoding="ascii").strip()
+                if re.fullmatch(r"b[0-9]+", build):
+                    pair = build_pair(metadata(f"{RELEASES}/tags/{build}"))
+                    if pair and pair[0] == build:
+                        return pair
+            except (OSError, ValueError) as exc:
+                print(f"nightly-tag.txt: {exc}", flush=True)
+    for release in metadata(RELEASES + "?per_page=10"):
+        pair = build_pair(release)
+        if pair:
+            return pair
+    raise ValueError(f"llama.cpp {tag}: no Windows x64 CUDA 12.4 ZIP + DLL pair with SHA256")
+
+
 def install(home=HOME):
     home.mkdir(parents=True, exist_ok=True)
     lock = home / "versions.json"
     if not lock.exists():
-        release = metadata("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
-        tag = release["tag_name"]
-        if not re.fullmatch(r"b[0-9]+", tag):
-            raise ValueError("Unexpected llama.cpp release")
-        assets = {a["name"]: a for a in release["assets"]}
-        suffix = "-bin-win-cuda-12.4-x64.zip"
-        archives = {}
-        for name in (f"llama-{tag}" + suffix, "cudart-llama" + suffix):
-            archives[name] = assets[name]["digest"].removeprefix("sha256:")
+        tag, archives = select_build()
         info = metadata(f"https://huggingface.co/api/models/{REPO}?blobs=true")
         weights = {f["rfilename"]: f["lfs"]["sha256"] for f in info["siblings"]
                    if f["rfilename"] in (MODEL, VISION)}
@@ -72,7 +110,7 @@ def install(home=HOME):
                 if Path(name).name != name or not name.endswith(".zip"):
                     raise ValueError("Invalid archive name")
                 archive = Path(folder) / name
-                download(f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{name}", archive, sha)
+                download(f"{DOWNLOAD}/{tag}/{name}", archive, sha)
                 with zipfile.ZipFile(archive) as z:
                     for item in z.infolist():
                         leaf = Path(item.filename).name
