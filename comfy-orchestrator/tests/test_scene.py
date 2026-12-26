@@ -1,4 +1,5 @@
 import json
+import urllib.error
 from contextlib import nullcontext
 from pathlib import Path
 import tempfile
@@ -91,12 +92,17 @@ class SceneTest(unittest.TestCase):
         with patch.object(scene.torii, "server", return_value=nullcontext((1, "key"))) as server, \
                 patch.object(scene.qwen_prompt, "request", side_effect=[
                     reply(self.data), reply({"prompt": "Two people at night."})]) as post, \
-                patch.object(core, "release_comfy_before_llm"), patch.object(core, "early_preflight"), \
+                patch("urllib.request.urlopen", side_effect=urllib.error.URLError(
+                    ConnectionRefusedError(10061, "refused"))) as offline, patch.object(core, "early_preflight"), \
                 patch.object(core, "submit_prepared") as submit, \
                 patch.object(SinglePromptDraft, "translate") as translate:
             controller = GenerationController(cfg, path, self.home, None, None, prompt_cache=cache)
             draft = SinglePromptDraft.prepare(controller, "夜の二人", QWEN21_ID, {}, cache=object())
             self.addCleanup(draft.close)
+            offline.assert_called_once()
+            self.assertTrue(offline.call_args.args[0].full_url.endswith("/queue"))
+            with self.assertRaises(core.APIConnectionRefused):
+                core.execute(cfg, path, "別の指示", selected_workflow=QWEN21_ID)
             self.assertEqual(draft.scene, self.data)
             self.assertEqual(draft.english()["positive_prompt"], "Two people at night.")
             translate.assert_not_called()
@@ -164,3 +170,13 @@ class SceneTest(unittest.TestCase):
                 for call in create.call_args_list:
                     self.assertTrue(call.args[0]["_local_qwen_scene"])
                 self.assertNotIn("_local_qwen_scene", app.config)
+
+    def test_preview_respects_busy_comfy(self):
+        path = Path(__file__).resolve().parents[1] / "config.example.json"
+        cfg = dict(core.load_config(path), _local_qwen_scene=True)
+        with patch.object(core.ComfyUI, "queue_is_idle", return_value=False), \
+                patch.object(scene, "from_text") as infer:
+            with self.assertRaisesRegex(core.OrchestratorError, "待機ジョブ"):
+                core.execute(cfg, path, "夜", selected_workflow=QWEN21_ID,
+                             dry_run=True, release_before_dry_run=True)
+            infer.assert_not_called()

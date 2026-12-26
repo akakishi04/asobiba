@@ -20,6 +20,10 @@ def http_json(base: str, route: str, payload: Any = None, timeout: float = 60, a
     return _open_json(request, timeout, allow_empty)
 
 
+class APIConnectionRefused(OrchestratorError):
+    """The configured API endpoint refused a connection."""
+
+
 class APIHTTPError(OrchestratorError):
     def __init__(self, status: int, url: str, reason: str):
         self.status = status
@@ -36,6 +40,8 @@ def _open_json(request: urllib.request.Request, timeout: float, allow_empty: boo
         reason = exc.read(1200).decode("utf-8", errors="replace")
         raise APIHTTPError(exc.code, request.full_url, reason) from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        if isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
+            raise APIConnectionRefused(f"接続拒否: {request.full_url}（サーバーの起動と接続先を確認してください）") from exc
         raise OrchestratorError(f"API接続またはJSONの読み込みに失敗: {request.full_url}: {exc}") from exc
     if not isinstance(result, dict):
         raise OrchestratorError(f"APIがJSONオブジェクトを返しませんでした: {request.full_url}")

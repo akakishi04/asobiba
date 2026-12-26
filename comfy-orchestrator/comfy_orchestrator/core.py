@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from .parameters import OrchestratorError, PARAMS, check_param
 from . import image_prompts, camera_spec
+from .http_api import APIConnectionRefused
 from .model_profiles import ANIMA_ID, NETA_ID, T2I_ONLY, QWEN21_IDS, QWEN21_ID
 from .model_registry import model_filename
 from .jobs import (JobJournal, JobCancellationRequested, JobExecutionFailed,
@@ -292,8 +293,13 @@ def execute(
             except OrchestratorError:
                 cached_plan = None
     if use_prompt_llm and cached_plan is None:
-        release_comfy_before_llm(config["comfyui"], comfy=comfy, progress=note,
-                                 enabled=not dry_run or release_before_dry_run)
+        try:
+            release_comfy_before_llm(config["comfyui"], comfy=comfy, progress=note,
+                                     enabled=not dry_run or release_before_dry_run)
+        except APIConnectionRefused:
+            if not (local_scene and dry_run):
+                raise
+            note("ComfyUIに接続できないためVRAM解放を省略し、Qwenのプロンプト確認を続行します")
     elif not dry_run and (not use_prompt_llm or cached_plan is not None):
         record_model_event("comfy_preserve_jobs")
         note("ComfyUI: LLMを使用しないためモデルキャッシュを維持")
