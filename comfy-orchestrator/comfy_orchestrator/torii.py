@@ -68,9 +68,9 @@ def request(port, key, route, payload=None, timeout=2):
 
 
 @contextmanager
-def server(home, context, layers, timeout):
+def server(home, context, layers, timeout, *, model=MODEL, projector=VISION, log_name="server.log"):
     exe = home / "bin" / "llama-server.exe"
-    for path in (exe, home / MODEL, home / VISION):
+    for path in [exe, home / model] + ([home / projector] if projector else []):
         if not path.is_file():
             raise FileNotFoundError(f"{path} がありません。--setup を実行してください")
     with socket.socket() as sock:
@@ -78,10 +78,12 @@ def server(home, context, layers, timeout):
         port = sock.getsockname()[1]
     key = secrets.token_hex(24)
     args = [str(exe), "--host", "127.0.0.1", "--port", str(port), "--api-key", key,
-            "-m", str(home / MODEL), "--mmproj", str(home / VISION),
+            "-m", str(home / model),
             "-ngl", str(layers), "-c", str(context), "-np", "1", "--jinja",
             "--reasoning-budget", "0"]
-    with (home / "server.log").open("wb") as log:
+    if projector:
+        args.extend(["--mmproj", str(home / projector)])
+    with (home / log_name).open("wb") as log:
         proc = subprocess.Popen(args, cwd=exe.parent, stdout=log, stderr=subprocess.STDOUT)
         try:
             end = time.monotonic() + timeout
@@ -121,13 +123,17 @@ def caption(port, key, url, timeout):
     if choice["finish_reason"] != "stop":
         raise ValueError("出力が途中で終了しました")
     data = json.loads(choice["message"]["content"])
+    validate_caption(data)
+    return data, reply.get("timings", {}), reply.get("usage", {})
+
+
+def validate_caption(data):
     if (not isinstance(data, dict) or set(data) != set(SCHEMA["required"])
             or not isinstance(data["General"], str) or not data["General"].strip()
             or not isinstance(data["characters"], list)
             or not all(isinstance(c, str) and c.strip() for c in data["characters"])
             or not isinstance(data["image_effects"], str)):
         raise ValueError("観察結果の形式が不正です")
-    return data, reply.get("timings", {}), reply.get("usage", {})
 
 
 @contextmanager

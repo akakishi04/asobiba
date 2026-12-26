@@ -32,9 +32,13 @@ def download(url, dest, expected):
     with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
         tmp = Path(folder) / "download"
         with urllib.request.urlopen(url, timeout=180) as source, tmp.open("wb") as out:
+            milestone = 256 << 20
             while block := source.read(4 << 20):
                 out.write(block)
                 digest.update(block)
+                if out.tell() >= milestone:
+                    print(f"  {out.tell() >> 20} MiB", flush=True)
+                    milestone += 256 << 20
         if digest.hexdigest() != expected:
             raise ValueError(f"SHA256 mismatch: {dest.name}")
         tmp.rename(dest)

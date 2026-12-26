@@ -49,3 +49,22 @@ GUI統合、常駐・切替、初回トークン時間の測定、複数画像�
 各JSONには元ファイル名と共通の起動時間、個別の推論時間を記録する。
 起動前とバッチ全体のGPU 0メモリの観測最大値、差分は最後に端末へ表示する。
 差分は他プロセスやWindowsの使用量変化も含む。人物配列の要素数はモデルの推定であり実人数は目視で照合する。
+
+## 日本語指示から Qwen Image 用の英語プロンプトを作る
+
+ToriiGate 導入済みの環境で実行。初回の --setup で
+[Qwen3.5-4B Heretic Q8_0](https://huggingface.co/saidutta69/Qwen3.5-4B-heretic)
+のテキスト用 GGUF（約4.48 GB）だけを取得し、配布元の SHA256 と照合する。
+以降は --setup を省略するとオフラインで使える。
+
+```powershell
+python -m comfy_orchestrator.qwen_prompt --setup --instruction "雨上がりの港町を描いて"
+python -m comfy_orchestrator.qwen_prompt --caption ".cache/torii/caption-123.json" --mode edit --instruction "背景だけ夜に変更"
+python -m comfy_orchestrator.qwen_prompt --image "sample.webp" --instruction "衣装を維持して全身を描いて"
+```
+
+ファイル名は実際のものに変更する。--caption は過去の単体・一括解析 JSON に対応。
+--image は ToriiGate 終了後に Qwen を起動する。指定なしなら文章のみ。
+既定の generate は新規生成向け、edit は元画像に対する編集指示を作る。
+出力は .cache/torii/prompt-*.json の prompt。指示と観察結果もローカルに保存する。
+起動・推論秒数は Qwen のみ。ComfyUI への送信は行わない。
