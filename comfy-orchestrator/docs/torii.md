@@ -41,3 +41,11 @@ GUI統合、常駐・切替、初回トークン時間の測定、複数画像�
 配布元 [モデル](https://huggingface.co/Minthy/ToriiGate-0.5) ／ [GGUF](https://huggingface.co/mradermacher/ToriiGate-0.5-GGUF) ／ [llama.cpp](https://github.com/ggml-org/llama.cpp/releases)
 
 初回に最新版が nightly-tag.txt のみを配布している場合、SHA256 照合後に指定先のビルドを確認する。見つからない場合は直近10リリースから同一ビルドの CUDA 12.4 本体と DLL が揃ったものを選ぶ。
+
+## 連続測定
+
+`python -m comfy_orchestrator.torii --pick-many` で複数枚を選択する。
+サーバーを1回だけ起動し、画像は毎回独立したリクエストで1枚ずつ送る。
+各JSONには元ファイル名と共通の起動時間、個別の推論時間を記録する。
+起動前とバッチ全体のGPU 0メモリの観測最大値、差分は最後に端末へ表示する。
+差分は他プロセスやWindowsの使用量変化も含む。人物配列の要素数はモデルの推定であり実人数は目視で照合する。

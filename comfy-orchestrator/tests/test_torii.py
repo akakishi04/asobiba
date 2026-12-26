@@ -128,3 +128,20 @@ class ToriiTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CUDA"):
                 setup.install(self.home)
         self.assertFalse((self.home / "versions.json").exists())
+
+    def test_batch_reuses_server_and_preserves_successes(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        args = SimpleNamespace(context=8192, gpu_layers=99, timeout=10)
+        paths = [Path("a.png"), Path("b.png"), Path("c.png")]
+        with patch.object(t, "server", return_value=nullcontext((123, "key"))) as start, \
+                patch.object(t, "memory_samples", return_value=nullcontext([80, 100])), \
+                patch.object(t, "caption", return_value=({"characters": []}, {}, {})) as infer, \
+                patch.object(t, "image_url", side_effect=["first", ValueError("bad"), "last"]), \
+                patch("builtins.print"), self.assertRaises(SystemExit) as result:
+            t.batch(self.home, paths, args)
+        self.assertEqual(result.exception.code, 1)
+        start.assert_called_once()
+        self.assertEqual(infer.call_count, 2)
+        files = sorted(self.home.glob("caption-*.json"))
+        self.assertEqual([json.loads(p.read_text(encoding="utf-8"))["index"] for p in files], [1, 3])

@@ -1,4 +1,4 @@
-"""Standalone ToriiGate single-image probe. No existing server is reused or stopped."""
+"""Standalone ToriiGate image probe. No existing server is reused or stopped."""
 import argparse
 import base64
 from contextlib import contextmanager
@@ -22,6 +22,9 @@ Use a compact JSON caption. General covers framing, composition, background and 
 Describe each visible character separately, including position, pose, gaze, hair, eyes,
 clothing and accessories. Use short English descriptions. Omit guesses and hidden details.
 Return {"General":"...", "characters":["..."], "image_effects":"linework, shading, effects"}.
+Each array element represents exactly one distinct person, ordered from left to right.
+Keep all sentences about a person, including posture, in that same string.
+Never use a separate element for a body part, pose or action.
 Use an empty array for no characters and an empty string for absent effects.
 # Characters on picture:
 Do not guess character names."""
@@ -132,17 +135,24 @@ def memory_samples():
     samples = []
     stop = threading.Event()
 
-    def monitor():
-        while not stop.is_set():
-            try:
-                value = subprocess.check_output(
-                    ["nvidia-smi", "-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-                    timeout=3, stderr=subprocess.DEVNULL)
-                samples.append(int(value.strip()))
-            except (OSError, ValueError, subprocess.SubprocessError):
-                return
-            stop.wait(1)
+    def sample():
+        try:
+            value = subprocess.check_output(
+                ["nvidia-smi", "-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                timeout=3, stderr=subprocess.DEVNULL)
+            samples.append(int(value.strip()))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return True
 
+    def monitor():
+        while not stop.wait(1) and sample():
+            pass
+
+    # Take a synchronous baseline before the server starts.
+    if not sample():
+        yield samples
+        return
     worker = threading.Thread(target=monitor, daemon=True)
     worker.start()
     try:
@@ -152,11 +162,55 @@ def memory_samples():
         worker.join(4)
 
 
+def batch(home, paths, args):
+    """One server per batch, one independent request and file per image."""
+    batch_id = time.time_ns()
+    failures = 0
+    with memory_samples() as samples:
+        baseline = samples[0] if samples else None
+        print("起動前 GPU 0 (MiB):", baseline, flush=True)
+        start = time.monotonic()
+        with server(home, args.context, args.gpu_layers, args.timeout) as api:
+            ready = time.monotonic()
+            print(f"起動完了 {ready-start:.2f}s", flush=True)
+            for i, path in enumerate(paths, 1):
+                print(f"[{i}/{len(paths)}] {path.name}", flush=True)
+                try:
+                    url = image_url(path)
+                    begin = time.monotonic()
+                    data, timings, usage = caption(*api, url, args.timeout)
+                    elapsed = time.monotonic() - begin
+                except (OSError, ValueError, KeyError, IndexError, RuntimeError,
+                        http.client.HTTPException) as error:
+                    print(f"解析失敗: {error}", file=sys.stderr)
+                    failures += 1
+                    continue
+                report = {"batch_id": str(batch_id), "index": i, "filename": path.name,
+                          "caption": data, "model": MODEL, "projector": VISION,
+                          "context": args.context, "gpu_layers_requested": args.gpu_layers,
+                          "batch_startup_s": round(ready-start, 3), "inference_s": round(elapsed, 3),
+                          "timings": timings, "usage": usage}
+                dest = home / f"caption-{batch_id}-{i:03d}.json"
+                with dest.open("x", encoding="utf-8") as out:
+                    json.dump(report, out, ensure_ascii=False, indent=2)
+                print(json.dumps(data, ensure_ascii=False, indent=2))
+                print(f"{elapsed:.2f}s / {timings.get('predicted_per_second')} tok/s / 保存先 {dest}")
+    peak = max(samples, default=None)
+    print("バッチ全体", json.dumps({"total_s": round(time.monotonic()-start, 3),
+          "gpu0_baseline_mib": baseline, "gpu0_peak_sampled_mib": peak,
+          "gpu0_delta_mib": peak-baseline if baseline is not None else None,
+          "success": len(paths)-failures, "failed": failures}))
+    if failures:
+        raise SystemExit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", nargs="?", type=Path)
     parser.add_argument("--setup", action="store_true")
-    parser.add_argument("--pick", action="store_true")
+    picker = parser.add_mutually_exclusive_group()
+    picker.add_argument("--pick", action="store_true")
+    picker.add_argument("--pick-many", action="store_true")
     parser.add_argument("--home", type=Path, default=HOME)
     parser.add_argument("--context", type=int, default=8192)
     parser.add_argument("--gpu-layers", type=int, default=99)
@@ -165,19 +219,22 @@ def main():
     home = args.home.resolve()
     if args.setup:
         install(home)
-        if not args.pick and not args.image:
+        if not (args.pick or args.pick_many or args.image):
             return
-    if args.pick:
+    if args.pick or args.pick_many:
         from tkinter import Tk, filedialog
         root = Tk()
         root.withdraw()
         try:
-            path = filedialog.askopenfilename(parent=root, title="解析する画像を選択",
+            choose = filedialog.askopenfilenames if args.pick_many else filedialog.askopenfilename
+            path = choose(parent=root, title="解析する画像を選択",
                                               filetypes=[("Images", "*.png *.jpg *.jpeg *.webp")])
         finally:
             root.destroy()
         if not path:
             return
+        if args.pick_many:
+            return batch(home, list(map(Path, path)), args)
         args.image = Path(path)
     if not args.image:
         parser.error("画像パスまたは --pick を指定してください")
